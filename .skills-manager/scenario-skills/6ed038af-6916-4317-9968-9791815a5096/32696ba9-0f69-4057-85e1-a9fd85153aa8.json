@@ -5,11 +5,13 @@
   "sort_order": 2,
   "tools": {
     "claude_code": true,
+    "codebuddy": true,
     "codex": true,
     "command_code": true,
     "deepseek_harness": true,
     "github_copilot": true,
     "opencode": true,
-    "qwen_code": true
+    "qwen_code": true,
+    "workbuddy": true
   }
 }
