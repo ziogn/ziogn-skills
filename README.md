@@ -1,6 +1,6 @@
 # ziogn-skills · Skills Manager 备份库
 
-作者用 [Skills Manager](https://github.com/xingkongliang/skills-manager) 管理的 AI Agent 技能库的 Git 备份，共 **4 个 skill**。每个 skill 都是一个含 `SKILL.md` 的独立目录，可以整目录复制给 Agent 使用。
+作者用 [Skills Manager](https://github.com/xingkongliang/skills-manager) 管理的 AI Agent 技能库的 Git 备份，共 **6 个 skill**。每个 skill 都是一个含 `SKILL.md` 的独立目录，可以整目录复制给 Agent 使用。
 
 > **优先适配 DeepSeek Harness（DSH）**：加载方式、目录约定与触发描述都以 DSH 为第一目标；Claude Code、Codex、Copilot 等其它 Agent 共用同一份内容，详见「[优先适配 DSH](#优先适配-dsh)」。
 
@@ -10,8 +10,8 @@
 
 - **备份对象**：Skills Manager 的中央技能库（`~/.skills-manager/skills`），以及它的元数据（skill id、来源、标签、预设）。
 - **备份方式**：Skills Manager 的 Git 备份。历史里既有自动生成的 `auto backup` 提交，也有带具体说明的人工提交；快照 tag 形如 `sm-v-20261119-190341-659cf14`。
-- **来源库现状**：4 个 skill、1 个预设（Default）。作者本机把它们部署到了 7 个 Agent（含 DSH），但**部署关系不随备份提交**——克隆下来只有技能内容本身。
-- **边界**：不是可安装的 npm 包，没有服务端、构建脚本或 CI。除 `zapi/` 外，其余都是纯 Markdown 资料。
+- **来源库现状**：Skills Manager 元数据里登记了 4 个 skill、1 个预设（Default）；`z-report/` 与 `z-prd/` 直接随仓库维护，尚未写入 Skills Manager 元数据。作者本机把已登记的 skill 部署到了 7 个 Agent（含 DSH），但**部署关系不随备份提交**——克隆下来只有技能内容本身。
+- **边界**：不是可安装的 npm 包，没有服务端、构建脚本或 CI。除 `zapi/` 外，其余都是纯文本资料（Markdown、JSON 配置与报告模板）。
 
 ## 优先适配 DSH
 
@@ -30,7 +30,7 @@ DSH 也读多 Agent 共享的 `~/.agents/skills` 与 `<repo>/.agents/skills`，�
 
 - **开箱即用**：不需要构建、打包或格式转换。目录复制到位后 DSH 会自己发现（它监听技能目录），skill 随即出现在可用列表里。
 - **以 frontmatter 为准**：DSH 按 `SKILL.md` 的 `name` 识别 skill，目录名不必相同（作者本机的 `~/.dsh/skills/fuioupay-pay-skill-main/` 在 DSH 里就是 `fuioupay-pay-skill`）；仍建议保持一致，方便其它 Agent。
-- **描述决定触发**：`description` 写清「什么时候用」，DSH 才会在该场景加载它。本仓库 4 个 skill 的描述都按这个原则写。
+- **描述决定触发**：`description` 写清「什么时候用」，DSH 才会在该场景加载它。本仓库 6 个 skill 的描述都按这个原则写。
 - **优先验证**：改了 skill 先在 DSH 里确认加载（必要时新开会话，问一句「你有哪些 skills」），再回归其它 Agent。
 
 ## 收录的 Skill
@@ -41,6 +41,8 @@ DSH 也读多 Agent 共享的 `~/.agents/skills` 与 `<repo>/.agents/skills`，�
 | [fuioupay-pay-skill](fuioupay-pay-skill/SKILL.md) | 富友支付 15 个接口的对接资料 | 接入富友支付、排查签名/编码问题 | 无 |
 | [zapi](zapi/SKILL.md) | 把 Markdown 接口测试流程执行成 HTML 响应报告 | 跑接口回归、留档响应、沉淀接口文档 | Node.js ≥ 18.17，零第三方包 |
 | [manage-skills](manage-skills/SKILL.md) | `skills-manager-cli` 的操作手册 | 安装/部署/更新技能、管理预设与项目 | 需安装 Skills Manager |
+| [z-prd](z-prd/SKILL.md) | 产品业务梳理与 PRD 撰写、评审、改版 | 把想法/会议记录变成 PRD，写功能行为规格，评审已有 PRD | 无 |
+| [z-report](z-report/SKILL.md) | 按模板生成格式统一的 Markdown / HTML 报告，并可新增模板 | 出代码审查、调研等各类报告，统一排版 | 无 |
 
 ### build-goal-prompt — 需求 → goal 提示词
 
@@ -94,6 +96,29 @@ DSH 也读多 Agent 共享的 `~/.agents/skills` 与 `<repo>/.agents/skills`，�
 
 - 强调安全默认值：批量操作先 `--dry-run`，遇到 `TARGET_CONFLICT` / `held_back_removals` 只报告不代删，绝不擅自加 `--force`。
 - 来源：收录自上游 [xingkongliang/skills-manager](https://github.com/xingkongliang/skills-manager)，不是本仓库原创。
+
+### z-prd — 产品业务梳理与 PRD
+
+入口：[SKILL.md](z-prd/SKILL.md) · 模板：[references/prd-template.md](z-prd/references/prd-template.md) · 完整示例：[references/example-prd.md](z-prd/references/example-prd.md) · 自检与评审清单：[references/quality-checklist.md](z-prd/references/quality-checklist.md)
+
+触发示例：说“帮我写 PRD”“梳理一下这个需求”“评审这版 PRD”，或直接丢来一句话想法、会议记录。技能按“先选交付模式”走五种终点：梳理需求、写 PRD、写功能行为规格（`PRODUCT.md`）、评审已有 PRD、改版已有 PRD。前两步产出干系人表、需求条目表、触发/后续动作表和假设清单；写 PRD 前先过“澄清 → 范围与优先级 → 撰写 → 自检”四步。
+
+- **先问再写**：核心问题、目标用户、成功标准、约束四项缺哪项只问哪项（一次最多 3 个短问题）；用户说“先写，缺口你标出来”时才带假设动笔。
+- **精简优先**：PRD 默认写精简版（约 1–2 页、600–1000 字），必填节必须出现；要详细版再补背景、竞品、风险等章节。
+- **行为可验收**：功能行为写成编号、可测、用户视角的不变量；不写内部实现、验证与测试计划，不编造数字和事实。
+- **评审只列清单**：先列会卡住首版决策的缺口，再列可以砍掉的内容，不改写旧 PRD；改版时保留旧文件，新版另存为 `-r2` / `-rN`，并在回复里给变更摘要和旧假设处理结果。
+- **输出约定**：PRD 存为 `PRD-<功能名>.md`，行为规格存为 `specs/<id>/PRODUCT.md`；梳理需求与评审清单默认直接给在回复里。
+- 覆盖场景：梳理需求、写 PRD（精简/详细）、评审、保留旧版改版；行为写法示例见 [references/behavior-examples.md](z-prd/references/behavior-examples.md)（UI 交互 17 条、订单超时取消 6 条）。
+
+### z-report — 模板化报告生成
+
+入口：[SKILL.md](z-report/SKILL.md) · 配置：[config/config.json](z-report/config/config.json) · 模板目录：[templates/](z-report/templates/)
+
+用 `/z-report {key} [-html] [-markdown] {任务描述}` 按既有模板出报告，用 `/z-report addTemplate {key} ...` 新增模板。
+
+- 模板用 `{{占位符}}` 标记待填内容，支持 `markdown` 与 `html` 两种格式；HTML 报告是单文件、样式内联，双击即可打开。
+- 配置支持 include 嵌套合并与循环引用检测；报告位置按 `storageLocation` 匹配工作区，未命中时落到技能目录下的 `reports/` 兜底。
+- 文件名带 14 位本地时间戳，同名不覆盖（追加 `-r2`、`-r3`…）；任务要求先真实执行再填模板，没查到的写“未验证”，不编造结论。
 
 ## 三分钟上手
 
@@ -207,6 +232,14 @@ node --test scripts/test/regression.test.mjs
 │   ├── templates/              # 流程、接口文档、HTML 报告模板
 │   ├── examples/               # mock server、示例流程、接口集合
 │   └── references/             # CLI、排错、验证清单
+├── z-prd/                      # skill：产品业务梳理与 PRD
+│   ├── SKILL.md
+│   └── references/             # PRD 模板、完整示例、行为示例、检查清单
+├── z-report/                   # skill：模板化报告生成
+│   ├── SKILL.md
+│   ├── config/                 # config.json、reports.json（storageLocation）
+│   ├── templates/              # 报告模板（html / markdown）
+│   └── reports/                # 兜底输出目录（.gitkeep 占位）
 ├── .skills-manager/            # Skills Manager 备份元数据（勿手改）
 │   ├── protocol.json
 │   ├── schema.json
