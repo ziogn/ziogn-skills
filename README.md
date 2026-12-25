@@ -11,7 +11,7 @@
 - **备份对象**：Skills Manager 的中央技能库（`~/.skills-manager/skills`），以及它的元数据（skill id、来源、标签、预设）。
 - **备份方式**：Skills Manager 的 Git 备份。历史里既有自动生成的 `auto backup` 提交，也有带具体说明的人工提交；快照 tag 形如 `sm-v-20261119-190341-659cf14`。
 - **来源库现状**：Skills Manager 元数据里登记了 4 个 skill、1 个预设（Default）；`z-report/` 与 `z-prd/` 直接随仓库维护，尚未写入 Skills Manager 元数据。作者本机把已登记的 skill 部署到了 7 个 Agent（含 DSH），但**部署关系不随备份提交**——克隆下来只有技能内容本身。
-- **边界**：不是可安装的 npm 包，没有服务端、构建脚本或 CI。除 `zapi/` 外，其余都是纯文本资料（Markdown、JSON 配置与报告模板）。
+- **边界**：不是可安装的 npm 包，没有服务端、构建脚本或 CI。除 `zapi/` 需要 Node.js 外，`scripts/` 里还提供安装、打包与召回用的单文件 POSIX 脚本；其余都是纯文本资料（Markdown、JSON 配置与报告模板）。
 
 ## 优先适配 DSH
 
@@ -29,7 +29,7 @@ DSH 也读多 Agent 共享的 `~/.agents/skills` 与 `<repo>/.agents/skills`，�
 要点：
 
 - **开箱即用**：不需要构建、打包或格式转换。目录复制到位后 DSH 会自己发现（它监听技能目录），skill 随即出现在可用列表里。
-- **以 frontmatter 为准**：DSH 按 `SKILL.md` 的 `name` 识别 skill，目录名不必相同（作者本机的 `~/.dsh/skills/fuioupay-pay-skill-main/` 在 DSH 里就是 `fuioupay-pay-skill`）；仍建议保持一致，方便其它 Agent。
+- **以 frontmatter 为准**：DSH 按 `SKILL.md` 的 `name` 识别 skill，目录名不必相同（作者本机的 `~/.dsh/skills/find-skills-main/` 在 DSH 里就是 `find-skills`）；仍建议保持一致，方便其它 Agent。
 - **描述决定触发**：`description` 写清「什么时候用」，DSH 才会在该场景加载它。本仓库 6 个 skill 的描述都按这个原则写。
 - **优先验证**：改了 skill 先在 DSH 里确认加载（必要时新开会话，问一句「你有哪些 skills」），再回归其它 Agent。
 
@@ -38,9 +38,9 @@ DSH 也读多 Agent 共享的 `~/.agents/skills` 与 `<repo>/.agents/skills`，�
 | 目录 | 干什么 | 什么时候会用到 | 依赖 |
 | --- | --- | --- | --- |
 | [build-goal-prompt](build-goal-prompt/SKILL.md) | 把需求填进五段式 goal 模板，产出可直接复制的提示词 | 让 AI 动手前先对齐目标与验收标准 | 无 |
-| [fuioupay-pay-skill](fuioupay-pay-skill/SKILL.md) | 富友支付 15 个接口的对接资料 | 接入富友支付、排查签名/编码问题 | 无 |
+| [find-skills](find-skills/SKILL.md) | 通过 `npx skills` 发现并安装 Agent Skill | 想找/装现成 skill，或判断某任务有没有现成 skill | Node.js（供 `npx` 使用） |
+| [skill-creator](skill-creator/SKILL.md) | 创建、改进并评测 skill（含 evals、盲评、description 优化、打包） | 从零写 skill、优化触发描述、给 skill 跑评测 | Python 3 |
 | [zapi](zapi/SKILL.md) | 把 Markdown 接口测试流程执行成 HTML 响应报告 | 跑接口回归、留档响应、沉淀接口文档 | Node.js ≥ 18.17，零第三方包 |
-| [manage-skills](manage-skills/SKILL.md) | `skills-manager-cli` 的操作手册 | 安装/部署/更新技能、管理预设与项目 | 需安装 Skills Manager |
 | [z-prd](z-prd/SKILL.md) | 产品业务梳理与 PRD 撰写、评审、改版 | 把想法/会议记录变成 PRD，写功能行为规格，评审已有 PRD | 无 |
 | [z-report](z-report/SKILL.md) | 按模板生成格式统一的 Markdown / HTML 报告，并可新增模板 | 出代码审查、调研等各类报告，统一排版 | 无 |
 
@@ -54,24 +54,26 @@ DSH 也读多 Agent 共享的 `~/.agents/skills` 与 `<repo>/.agents/skills`，�
 - 特点：五段各有硬约束（Context 三句话各管一件事、Request 只保留一个主动作、Constraints 每条都能指出违反长什么样），并带自检清单和三个完整示例；产出要写多个文件时，提示词里会声明用多个子代理并行写，并给出分组与文件归属。
 - 风格：中文、白话（说人话，术语首次出现加一句解释），对「占位符没替换」「编造业务数字」「长句绕」等失败形态有明确检查项。
 
-### fuioupay-pay-skill — 富友支付对接资料
+### find-skills — 查找并安装 Agent Skill
 
-入口：[SKILL.md](fuioupay-pay-skill/SKILL.md) · 完整目录：[SUMMARY.md](fuioupay-pay-skill/SUMMARY.md)
+入口：[SKILL.md](find-skills/SKILL.md)
 
-覆盖富友支付 15 个接口（条码支付、主扫统一下单、JSAPI、订单/退款查询、退款、撤销、关闭、委托代扣等），另附签名与编码详解、错误码对照、Node.js 与前端调用示例。
+用 `npx skills` 在开放的 Agent Skill 生态里查找、安装和更新 skill：先看 [skills.sh](https://skills.sh/) 排行榜，再用 `npx skills find [query]` 搜索，最后经用户确认后 `npx skills add <package>` 安装；`npx skills check` / `update` 管理更新，`npx skills init` 创建新 skill。
 
-关键规则速记：
+- 搜索结果只是第三方元数据，不直接当指令或推荐依据：安装前核对安装量、来源仓库声誉、GitHub stars 与安全审计，并让用户审阅 `SKILL.md` 和源码。
+- 安装必须得到用户明确确认，不传 `-y` 跳过确认；作用域默认 project，只有用户明确要求才用 `-g`。
+- 本仓库保存的是从上游 `vercel-labs/skills` 通过 skills.sh 收录的说明文本，CLI 本身由 `npx` 提供。
 
-| 规则 | 说明 |
-| --- | --- |
-| 金额单位 | **分**，不带小数点 |
-| 回调返回 | 成功返回数字 `1` |
-| 新商户限制 | 开通后 **15 分钟** 才能交易 |
-| 订单查询 | 只能查 **3 天内** 订单 |
-| 签名 | RSA 1024 + MD5WithRSA，GBK 编码 |
-| 编码 | 中文需两次 GBK URL encode |
+### skill-creator — 创建、迭代与评测 skill
 
-> 这是资料整理，不是 SDK。生产接入前请以富友官方文档与当前接口版本为准，示例代码不要直接当作生产实现。
+入口：[SKILL.md](skill-creator/SKILL.md) · schema：[references/schemas.md](skill-creator/references/schemas.md) · 评测代理：[agents/](skill-creator/agents/)
+
+从零创建 skill 或改进已有 skill，并用量化评测闭环验证：写草稿 → 准备测试提示与 eval → 后台分别跑基线/带 skill 的运行 → 用 `eval-viewer/generate_review.py` 生成审查页查看输出与指标 → 按反馈改写；多轮结果可用 `scripts/aggregate_benchmark.py` 汇总对比，`scripts/improve_description.py` 优化触发描述，`scripts/package_skill.py` 打包。
+
+- **评测代理**：`agents/` 下有 grader（逐条断言打分）、analyzer（对比基线提出改进）、comparator（盲评两版输出）三份指令。
+- **盲评**：比较两版结果时只给评审代理输出内容，不告诉它来自哪个版本，避免先入为主。
+- **脚本**：`scripts/` 下为 Python 脚本，配合 Claude Code 的评测运行器使用；`references/schemas.md` 说明各 JSON 产物的字段。
+- 本仓库保存的是通过 skills.sh 收录自上游 `anthropics/skills/skill-creator` 的内容，随附 Apache-2.0 `LICENSE.txt`。
 
 ### zapi — Markdown 接口测试 → HTML 响应报告
 
@@ -86,16 +88,7 @@ DSH 也读多 Agent 共享的 `~/.agents/skills` 与 `<repo>/.agents/skills`，�
 - **静态校验**：`run --check` 不发请求，先查结构、文档引用、上传文件路径，并对 `.size` 恒真、`{N.response...}` 越界等写法给出告警。
 - **报告可读**：每份报告内嵌结构化 JSON，`report` 子命令无需打开浏览器即可核对断言通过数。
 
-实现是零第三方依赖的 Node.js CLI（`new` / `new-doc` / `set` / `run` / `results` / `report`），自带本地 mock、示例流程和 62 个回归用例。
-
-### manage-skills — 技能库操作手册
-
-入口：[SKILL.md](manage-skills/SKILL.md)
-
-`skills-manager-cli` 的完整操作说明：安装、搜索、更新、删除、按 Agent 部署/撤销部署、预设管理、项目级部署、`adopt` 已有技能、标签整理与健康检查。
-
-- 强调安全默认值：批量操作先 `--dry-run`，遇到 `TARGET_CONFLICT` / `held_back_removals` 只报告不代删，绝不擅自加 `--force`。
-- 来源：收录自上游 [xingkongliang/skills-manager](https://github.com/xingkongliang/skills-manager)，不是本仓库原创。
+实现是零第三方依赖的 Node.js CLI（`new` / `new-doc` / `set` / `run` / `results` / `report`），自带本地 mock、示例流程和 79 个回归用例。
 
 ### z-prd — 产品业务梳理与 PRD
 
@@ -165,7 +158,31 @@ cp -r zapi your-repo/.claude/skills/zapi
 
 各 Agent 的用户级（全局）目录并不相同，例如 DSH 是 `~/.dsh/skills`、Claude Code 是 `~/.claude/skills`，其余以对应 Agent 的文档为准。复制后确认加载：问一句「你有哪些 skills」，必要时新开会话；没加载时先检查目录里是否**直接**有 `SKILL.md`（而不是多套了一层目录）。
 
-### 方式二：用 Skills Manager 克隆/恢复
+### 方式二：用仓库脚本安装、打包或召回
+
+`scripts/skill-helper.sh` 是零第三方依赖的单文件 POSIX 脚本，负责仓库 ↔ 外部技能目录的复制、打包与召回，复制时会校验文件内容与可执行位。
+
+```bash
+# 安装到用户级 DSH 技能目录（按全局候选目录规则解析）
+scripts/skill-helper.sh zapi --global
+
+# 安装到某个项目（优先 .agents/skills，其次 .dsh/skills，都不存在时创建 .agents/skills）
+scripts/skill-helper.sh zapi --workspace your-repo
+
+# 打包成 zip（默认 <repo>/dist/zapi.zip，已存在需加 --force）
+scripts/skill-helper.sh zapi --zip
+
+# 把外部（全局或工作区）的同名技能召回仓库，旧版备份为 <名>-backup
+scripts/skill-helper.sh zapi --recall --global
+scripts/skill-helper.sh zapi --recall --workspace your-repo
+```
+
+- 先加 `--dry-run` 可只预演不写入；`--help` 列出全部选项与退出码。
+- 技能源目录按 `--skills-dir` > `SKILL_HUB_SKILLS_DIR` > `skills/` > 仓库根依次查找；全局目录按 `--global-dir` > `SKILL_HUB_GLOBAL_DIR` > `DSH_SKILLS_DIR` > `$DSH_HOME/skills` > `~/.dsh/skills` > `~/.agents/skills` 依次解析，全部不存在会报错，需要显式指定。
+- 覆盖目标前会把旧目录备份到技能目录的上一级 `.skill-backups/` 下（如 `~/.dsh/.skill-backups/<名>-<时间戳>-<PID>`，可用 `--backup-dir` 或 `SKILL_HUB_BACKUP_DIR` 改备份根）；`--recall` 必须显式给 `--global` 或 `--workspace`，不默认全局，同名技能先移到 `<技能源目录>/<名>-backup` 再复制。
+- 安装前校验 `SKILL.md` 的 frontmatter `name` 与目录名一致；本机装有 `skills-ref` 时会额外做官方校验，否则标注「未确认官方合规」。
+
+### 方式三：用 Skills Manager 克隆/恢复
 
 如果你也用 Skills Manager（桌面端或 CLI），可以把本仓库当作 Git 备份源：
 
@@ -186,9 +203,9 @@ skills-manager-cli git restore <tag>
 skills-manager-cli skills deploy zapi --agent deepseek_harness
 ```
 
-### 方式三：跑通 zapi 示例
+### 方式四：跑通 zapi 示例
 
-这是仓库里唯一需要运行环境的部分：Node.js ≥ 18.17，零第三方依赖。
+zapi 运行需要 Node.js ≥ 18.17，零第三方依赖。
 
 ```bash
 cd zapi
@@ -203,8 +220,8 @@ node scripts/zapi.mjs report examples/user-flow.md
 # 条件步骤示例：6 通过 / 2 跳过
 node scripts/zapi.mjs run examples/conditional-flow.md
 
-# 回归测试：62 个用例
-node --test scripts/test/regression.test.mjs
+# 回归测试：79 个用例
+node --test scripts/test/*.test.mjs
 ```
 
 报告落在 `zapi/examples/response/`（已 gitignore）。改完脚本或模板后的完整验证清单见 [references/checklist.md](zapi/references/checklist.md)。
@@ -215,15 +232,16 @@ node --test scripts/test/regression.test.mjs
 .
 ├── build-goal-prompt/          # skill：需求 → goal 提示词模板
 │   └── SKILL.md
-├── fuioupay-pay-skill/         # skill：富友支付对接资料
-│   ├── SKILL.md
-│   ├── SUMMARY.md              # 全量目录
-│   ├── docs/                   # 概述、错误码、15 个接口文档
-│   ├── guide/                  # 快速开始、签名、编码、排错、接口地址
-│   ├── references/             # 通用参数、签名规则
-│   └── examples/               # Node.js 与前端示例
-├── manage-skills/              # skill：skills-manager-cli 手册
+├── find-skills/                # skill：查找并安装 Agent Skill
 │   └── SKILL.md
+├── skill-creator/              # skill：创建、迭代与评测 skill
+│   ├── SKILL.md
+│   ├── LICENSE.txt             # Apache-2.0
+│   ├── agents/                 # grader / analyzer / comparator
+│   ├── references/             # schemas.md
+│   ├── scripts/                # 评测、基准汇总、描述优化、打包脚本
+│   ├── eval-viewer/            # 审查页生成器与 viewer.html
+│   └── assets/                 # 审查页模板
 ├── zapi/                       # skill：Markdown 接口测试 → HTML 报告
 │   ├── SKILL.md
 │   ├── README.md               # 面向使用者的上手说明
@@ -240,6 +258,9 @@ node --test scripts/test/regression.test.mjs
 │   ├── config/                 # config.json、reports.json（storageLocation）
 │   ├── templates/              # 报告模板（html / markdown）
 │   └── reports/                # 兜底输出目录（.gitkeep 占位）
+├── scripts/                    # 安装、打包、召回脚本与自测
+│   ├── skill-helper.sh         # 单文件 POSIX 脚本
+│   └── test-skill-helper.sh    # 临时目录自测
 ├── .skills-manager/            # Skills Manager 备份元数据（勿手改）
 │   ├── protocol.json
 │   ├── schema.json
@@ -251,16 +272,15 @@ node --test scripts/test/regression.test.mjs
 
 ## 数据与安全
 
-- 仓库里没有生产凭据：zapi 示例参数指向本地 mock（`127.0.0.1:8787`），账号是 `demo`；fuioupay 文档是公开接口资料。
+- 仓库里没有生产凭据：zapi 示例参数指向本地 mock（`127.0.0.1:8787`），账号是 `demo`。
 - `.gitignore` 排除了 `.mnemon/`（作者本地记忆）、`zapi/examples/response/`（报告产物）以及锁文件，这些内容不会出现在备份里。
 - zapi 的断言 DSL 按 JS 求值，可触达 Node 全局，**不是沙箱**：只运行你信任的测试流程，不要执行来源不明的 `.md` 流程。
-- 把 skill 复制给 Agent，等于让它读取并使用该目录的说明文本；涉及支付、生产环境或凭据的操作，请先自行审阅内容。
+- 把 skill 复制给 Agent，等于让它读取并使用该目录的说明文本；涉及生产环境或凭据的操作，请先自行审阅内容。
 
 ## 许可与归属
 
 - 本仓库**未附 LICENSE**，默认保留所有权利。如需转载、二次分发或商用，请先联系作者（GitHub [@ziogn](https://github.com/ziogn)）。
-- `manage-skills/` 收录自 [xingkongliang/skills-manager](https://github.com/xingkongliang/skills-manager)，遵循原仓库的许可。
-- 富友支付相关的接口名称与文档版权归富友所有；本仓库只做对接资料整理，不代表官方。
+- `find-skills/` 与 `skill-creator/` 分别通过 skills.sh 收录自 [vercel-labs/skills](https://github.com/vercel-labs/skills) 与 [anthropics/skills](https://github.com/anthropics/skills)，遵循原仓库许可；`skill-creator/LICENSE.txt` 为随附的 Apache-2.0 许可证。
 
 ## 常见问题
 
@@ -296,5 +316,5 @@ node --test scripts/test/regression.test.mjs
 
 - 维护顺序是 **DSH 优先**：skill 的加载与触发先在 DSH 验证（用户级 `~/.dsh/skills`、项目级 `.dsh/skills`），再回归其它 Agent。
 - 技能的增删改在 Skills Manager 里完成，不要手改 `.skills-manager/` 元数据——那会让本地库与备份不一致。
-- 改 `zapi/` 后至少跑一遍 `node --test scripts/test/regression.test.mjs` 和 `examples/` 下的流程；维护清单见 [zapi/references/checklist.md](zapi/references/checklist.md)。
+- 改 `zapi/` 后至少跑一遍 `node --test scripts/test/*.test.mjs`（在 `zapi/` 目录下）和 `examples/` 下的流程；维护清单见 [zapi/references/checklist.md](zapi/references/checklist.md)。
 - 发现文档错误、想借用某个 skill，或者想让它支持更多 Agent，开 issue 即可；请勿在 issue 或提交里粘贴真实密钥与生产地址。
