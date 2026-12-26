@@ -201,7 +201,8 @@ oh my pi|/home/ziogn/.omp/agent
 copilot|/home/ziogn/.copilot
 codebuddy|/home/ziogn/.codebuddy
 zcode|/home/ziogn/.zcode
-qoder-cn|/home/ziogn/.qoder-cn'
+qoder-cn|/home/ziogn/.qoder-cn
+share-agent|/home/ziogn/.agents'
 
 p_repo_has_direct_skill() {
   for p_rh_d in "$REPO_ROOT"/*/; do
