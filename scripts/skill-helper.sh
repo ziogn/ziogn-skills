@@ -10,6 +10,7 @@ mode=""
 ws_input=""
 force=0
 recall=0
+panel=0
 dry=0
 global_dir=""
 backup_dir_opt=""
@@ -45,6 +46,11 @@ rollback() {
 }
 
 cleanup() {
+  if [ "${PANEL_ACTIVE:-0}" = 1 ]; then
+    stty "${PANEL_STTY:-}" 2>/dev/null || true
+    printf '\033[?25h\033[0m\n'
+    PANEL_ACTIVE=0
+  fi
   rollback
   if [ -n "$old_backup_tmp" ] && exists "$old_backup_tmp"; then
     rm -R "$old_backup_tmp" 2>/dev/null || true
@@ -62,7 +68,8 @@ cat <<'EOF'
 skill-helper.sh — 安装本仓库技能、把外部技能召回到本仓库，或打包成 zip 分享
 用法: scripts/skill-helper.sh <技能名> (--global | --workspace <路径> | --zip) [选项]
       scripts/skill-helper.sh <技能名> --recall (--global | --workspace <路径>) [选项]
-选项: --skill <名> | --recall | --force | --dry-run | --out <文件> | --skills-dir <目录> | --global-dir <目录> | --backup-dir <目录> | --help
+      scripts/skill-helper.sh --panel                               # 进入终端交互面板
+选项: --skill <名> | --recall | --force | --dry-run | --out <文件> | --skills-dir <目录> | --global-dir <目录> | --backup-dir <目录> | --help | --panel
 
   scripts/skill-helper.sh build-goal-prompt --global                       # 全局安装
   scripts/skill-helper.sh build-goal-prompt --workspace ~/proj            # 装到工作区
@@ -152,6 +159,7 @@ while [ "$#" -gt 0 ]; do
       shift ;;
     -f|--force) force=1 ;;
     -n|--dry-run) dry=1 ;;
+    --panel) panel=1 ;;
     --skill)
       [ "$#" -ge 2 ] || die 2 "--skill 缺少技能名"
       set_skill "$2"
@@ -173,6 +181,636 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+
+# ---- 终端面板（--panel） ----
+p_nl='
+'
+P_APPS_RAW='claude code|/home/ziogn/.claude
+deepseek harness|/home/ziogn/.dsh
+workbuddy|/home/ziogn/.workbuddy
+codex|/home/ziogn/.codex
+gemini|/home/ziogn/.gemini
+grok|/home/ziogn/.grok
+openCode|/home/ziogn/.config/opencode
+openClaw|/home/ziogn/.openclaw
+hermes|/home/ziogn/.hermes
+pi|/home/ziogn/.pi/agent
+minimax code|/home/ziogn/.minimax
+kimi code|/home/ziogn/.kimi-code
+oh my pi|/home/ziogn/.omp/agent
+copilot|/home/ziogn/.copilot
+codebuddy|/home/ziogn/.codebuddy
+zcode|/home/ziogn/.zcode
+qoder-cn|/home/ziogn/.qoder-cn'
+
+p_repo_has_direct_skill() {
+  for p_rh_d in "$REPO_ROOT"/*/; do
+    [ -f "${p_rh_d}SKILL.md" ] && return 0
+  done
+  return 1
+}
+
+p_clear() { printf '\033[H\033[2J'; }
+
+p_frame_begin() {
+  p_fb_size=$(stty size 2>/dev/null || printf '24 80')
+  p_fb_rows=${p_fb_size%% *}
+  case $p_fb_rows in ''|*[!0-9]*) p_fb_rows=24 ;; esac
+  [ "$p_fb_rows" -ge 6 ] || p_fb_rows=6
+  P_ROWS=$p_fb_rows
+  P_AVAIL=$((P_ROWS - 3))
+  [ "$P_AVAIL" -ge 1 ] || P_AVAIL=1
+  p_clear
+  printf '\033[?25l\033[1;1H%s\033[K' "$1"
+  printf '\033[2;1H'
+}
+
+p_frame_end() {
+  printf '\033[%d;1H\033[K%s' "$((P_ROWS - 1))" "$P_MSG"
+  printf '\033[%d;1H\033[7m %s \033[0m\033[?25h' "$P_ROWS" "$1"
+}
+
+p_line() { printf '%s\n' "$1" | sed -n "${2}p"; }
+
+p_count_lines() { printf '%s\n' "$1" | grep -c . || true; }
+
+p_window() {
+  p_w_cnt=$1
+  p_w_cur=$2
+  p_w_av=$3
+  p_w_ws=0
+  if [ "$p_w_cnt" -gt "$p_w_av" ]; then
+    p_w_ws=$((p_w_cur - p_w_av + 1))
+    [ "$p_w_ws" -lt 0 ] && p_w_ws=0
+    p_w_mx=$((p_w_cnt - p_w_av))
+    [ "$p_w_ws" -gt "$p_w_mx" ] && p_w_ws=$p_w_mx
+  fi
+  P_WSTART=$p_w_ws
+}
+
+p_read_key() {
+  p_rk_c=$(dd bs=1 count=1 2>/dev/null; printf '\037')
+  p_rk_c=${p_rk_c%?}
+  if [ -z "$p_rk_c" ]; then PKEY=EOF; return; fi
+  case $p_rk_c in
+    "$p_nl"|"$(printf '\r')") PKEY=ENTER; return ;;
+    "$(printf '\033')")
+      stty min 0 time 1 2>/dev/null || true
+      p_rk_c2=$(dd bs=1 count=1 2>/dev/null; printf '\037')
+      p_rk_c2=${p_rk_c2%?}
+      stty min 1 time 0 2>/dev/null || true
+      if [ "$p_rk_c2" = "[" ]; then
+        p_rk_c3=$(dd bs=1 count=1 2>/dev/null; printf '\037')
+        p_rk_c3=${p_rk_c3%?}
+        case $p_rk_c3 in
+          A) PKEY=UP ;;
+          B) PKEY=DOWN ;;
+          *) PKEY=OTHER ;;
+        esac
+      else
+        PKEY=ESC
+      fi
+      return ;;
+  esac
+  case $p_rk_c in
+    a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z)
+      PKEY=$(printf '%s' "$p_rk_c" | tr 'a-z' 'A-Z') ;;
+    *) PKEY=$p_rk_c ;;
+  esac
+}
+
+p_prompt_path() {
+  stty "$PANEL_STTY" 2>/dev/null || true
+  printf '\033[%d;1H\033[K跳转到路径: \033[?25h' "$((P_ROWS - 1))"
+  p_pp_in=""
+  IFS= read -r p_pp_in || p_pp_in=""
+  stty -echo -icanon min 1 time 0 2>/dev/null || true
+  P_PATH_INPUT=$p_pp_in
+}
+
+p_list_skill_dirs() {
+  for p_ls_d in "$1"/*/; do
+    [ -d "$p_ls_d" ] || continue
+    [ -f "${p_ls_d}SKILL.md" ] || continue
+    p_ls_n=${p_ls_d%/}
+    p_ls_n=${p_ls_n##*/}
+    case $p_ls_n in *-backup) continue ;; esac
+    printf '%s\n' "$p_ls_n"
+  done | sort
+}
+
+p_list_dirs() {
+  for p_ld_d in "$1"/*/ "$1"/.[!.]*/ "$1"/..?*/; do
+    [ -d "$p_ld_d" ] || continue
+    p_ld_n=${p_ld_d%/}
+    p_ld_n=${p_ld_n##*/}
+    printf '%s\n' "$p_ld_n"
+  done | sort
+}
+
+p_apps_build() {
+  p_ab_inst=""
+  p_ab_uninst=""
+  p_ab_rest="${P_APPS_RAW}${p_nl}"
+  while [ -n "$p_ab_rest" ]; do
+    p_ab_line=${p_ab_rest%%"$p_nl"*}
+    p_ab_rest=${p_ab_rest#*"$p_nl"}
+    p_ab_path=${p_ab_line#*|}
+    if [ -d "$p_ab_path" ]; then
+      p_ab_inst="${p_ab_inst}${p_ab_line}${p_nl}"
+    else
+      p_ab_uninst="${p_ab_uninst}${p_ab_line}${p_nl}"
+    fi
+  done
+  P_APPS_LIST="${p_ab_inst}${p_ab_uninst}"
+}
+
+p_skill_mark() {
+  if ! exists "$P_SKILLS/$1"; then
+    printf 'new'
+    return
+  fi
+  if diff -r "$2" "$P_SKILLS/$1" >/dev/null 2>&1; then
+    printf ''
+  else
+    printf 'modify'
+  fi
+}
+
+p_import_new() {
+  p_in_src=$1
+  p_in_name=$2
+  p_in_dst="$P_SKILLS/$p_in_name"
+  if exists "$p_in_dst"; then
+    P_MSG="仓库已存在同名 skill，拒绝导入: $p_in_name"
+    return 0
+  fi
+  if ! mkdir -p "$P_SKILLS" 2>/dev/null; then
+    P_MSG="无法创建技能目录: $P_SKILLS"
+    return 0
+  fi
+  p_in_stage="$P_SKILLS/.skill-helper-panel-staging-$p_in_name-$$"
+  rm -R "$p_in_stage" 2>/dev/null || true
+  if ! mkdir -p "$p_in_stage"; then
+    P_MSG="无法创建暂存目录: $p_in_stage"
+    return 0
+  fi
+  if ! cp -R -p "$p_in_src" "$p_in_stage/$p_in_name"; then
+    rm -R "$p_in_stage" 2>/dev/null || true
+    P_MSG="复制失败: $p_in_src"
+    return 0
+  fi
+  if ! mv "$p_in_stage/$p_in_name" "$p_in_dst"; then
+    rm -R "$p_in_stage" 2>/dev/null || true
+    P_MSG="落位失败: $p_in_dst"
+    return 0
+  fi
+  rmdir "$p_in_stage" 2>/dev/null || true
+  P_MSG="已导入: $p_in_name -> $p_in_dst"
+}
+
+p_import_modify() {
+  p_im_src=$1
+  p_im_name=$2
+  p_im_dst="$P_SKILLS/$p_im_name"
+  p_im_bak="$P_BACKUP_DIR/$p_im_name"
+  if ! mkdir -p "$P_BACKUP_DIR" 2>/dev/null; then
+    P_MSG="无法创建备份目录: $P_BACKUP_DIR"
+    return 0
+  fi
+  p_im_stage="$P_SKILLS/.skill-helper-panel-staging-$p_im_name-$$"
+  rm -R "$p_im_stage" 2>/dev/null || true
+  if ! mkdir -p "$p_im_stage"; then
+    P_MSG="无法创建暂存目录: $p_im_stage"
+    return 0
+  fi
+  if ! cp -R -p "$p_im_src" "$p_im_stage/$p_im_name"; then
+    rm -R "$p_im_stage" 2>/dev/null || true
+    P_MSG="复制失败: $p_im_src"
+    return 0
+  fi
+  if exists "$p_im_bak" && ! rm -R "$p_im_bak"; then
+    rm -R "$p_im_stage" 2>/dev/null || true
+    P_MSG="无法替换旧备份: $p_im_bak"
+    return 0
+  fi
+  if ! mv "$p_im_dst" "$p_im_bak"; then
+    rm -R "$p_im_stage" 2>/dev/null || true
+    P_MSG="备份失败，目标未改动: $p_im_dst"
+    return 0
+  fi
+  if ! mv "$p_im_stage/$p_im_name" "$p_im_dst"; then
+    mv "$p_im_bak" "$p_im_dst" 2>/dev/null || true
+    rm -R "$p_im_stage" 2>/dev/null || true
+    P_MSG="落位失败，已恢复原目录: $p_im_dst"
+    return 0
+  fi
+  rmdir "$p_im_stage" 2>/dev/null || true
+  P_MSG="已覆盖: $p_im_name（旧目录备份到 $p_im_bak）"
+}
+
+p_do_recall() {
+  p_dr_src=$1
+  p_dr_name=$2
+  if exists "$P_SKILLS/$p_dr_name"; then
+    p_import_modify "$p_dr_src" "$p_dr_name"
+  else
+    p_import_new "$p_dr_src" "$p_dr_name"
+  fi
+}
+
+p_trash_one() {
+  p_tn_name=$1
+  if ! mkdir -p "$P_TRASH" 2>/dev/null; then
+    P_MSG="无法创建回收站: $P_TRASH"
+    return 0
+  fi
+  if exists "$P_TRASH/$p_tn_name" && ! rm -R "$P_TRASH/$p_tn_name"; then
+    P_MSG="无法替换回收站里的旧同名目录: $p_tn_name"
+    return 0
+  fi
+  if mv "$P_SKILLS/$p_tn_name" "$P_TRASH/$p_tn_name"; then
+    P_MSG="已移动到回收站: $p_tn_name -> $P_TRASH/$p_tn_name"
+  else
+    P_MSG="移动失败: $p_tn_name"
+  fi
+}
+
+p_restore_one() {
+  p_rs_name=$1
+  if exists "$P_SKILLS/$p_rs_name"; then
+    P_MSG="仓库已存在同名 skill，拒绝移回: $p_rs_name"
+    return 0
+  fi
+  if ! mkdir -p "$P_SKILLS" 2>/dev/null; then
+    P_MSG="无法创建技能目录: $P_SKILLS"
+    return 0
+  fi
+  if mv "$P_TRASH/$p_rs_name" "$P_SKILLS/$p_rs_name"; then
+    P_MSG="已移回仓库: $p_rs_name"
+  else
+    P_MSG="移回失败: $p_rs_name"
+  fi
+}
+
+p_delete_trash_one() {
+  p_dt_name=$1
+  if rm -R "$P_TRASH/$p_dt_name"; then
+    P_MSG="已从回收站删除: $p_dt_name"
+  else
+    P_MSG="删除失败: $P_TRASH/$p_dt_name"
+  fi
+}
+
+p_clear_trash() {
+  if [ ! -d "$P_TRASH" ]; then
+    P_MSG="回收站为空"
+    return 0
+  fi
+  p_ct_cnt=$(p_list_dirs "$P_TRASH" | grep -c . || true)
+  if [ "$p_ct_cnt" -eq 0 ]; then
+    P_MSG="回收站为空"
+    return 0
+  fi
+  if rm -R "$P_TRASH"; then
+    P_MSG="回收站已清空（删除 $p_ct_cnt 项）"
+  else
+    P_MSG="清空失败: $P_TRASH"
+  fi
+}
+
+p_view_files() {
+  p_vf_dir=$(pwd -P 2>/dev/null || pwd)
+  p_vf_start=$p_vf_dir
+  p_vf_cur=0
+  while [ "$P_QUIT" -eq 0 ]; do
+    p_vf_list=$(p_list_dirs "$p_vf_dir")
+    p_vf_cnt=$(p_count_lines "$p_vf_list")
+    if [ "$p_vf_cnt" -eq 0 ]; then
+      p_vf_cur=0
+    elif [ "$p_vf_cur" -ge "$p_vf_cnt" ]; then
+      p_vf_cur=$((p_vf_cnt - 1))
+    fi
+    p_frame_begin "导入 — 浏览目录（回车进入目录；含 SKILL.md 的目录回车导入）: $p_vf_dir"
+    if [ "$p_vf_cnt" -eq 0 ]; then
+      printf '\033[K（没有子目录）'
+    else
+      p_window "$p_vf_cnt" "$p_vf_cur" "$P_AVAIL"
+      p_vf_i=$P_WSTART
+      p_vf_stop=$((P_WSTART + P_AVAIL))
+      [ "$p_vf_stop" -gt "$p_vf_cnt" ] && p_vf_stop=$p_vf_cnt
+      while [ "$p_vf_i" -lt "$p_vf_stop" ]; do
+        p_vf_nm=$(p_line "$p_vf_list" "$((p_vf_i + 1))")
+        if [ "$p_vf_i" -eq "$p_vf_cur" ]; then
+          printf '\033[K\033[7m> %s/\033[0m\n' "$p_vf_nm"
+        else
+          printf '\033[K  %s/\n' "$p_vf_nm"
+        fi
+        p_vf_i=$((p_vf_i + 1))
+      done
+    fi
+    p_frame_end "(Enter)进入/导入  (J)跳转路径  (Esc)上一层  (Q)退出"
+    p_read_key
+    case $PKEY in
+      UP) P_MSG=""; [ "$p_vf_cur" -gt 0 ] && p_vf_cur=$((p_vf_cur - 1)) ;;
+      DOWN) P_MSG=""; [ "$p_vf_cur" -lt $((p_vf_cnt - 1)) ] && p_vf_cur=$((p_vf_cur + 1)) ;;
+      ENTER)
+        if [ "$p_vf_cnt" -gt 0 ]; then
+          p_vf_nm=$(p_line "$p_vf_list" "$((p_vf_cur + 1))")
+          p_vf_full="$p_vf_dir/$p_vf_nm"
+          if [ -f "$p_vf_full/SKILL.md" ]; then
+            P_MSG=""
+            p_import_new "$p_vf_full" "$p_vf_nm"
+          elif [ -d "$p_vf_full" ]; then
+            p_vf_dir=$p_vf_full
+            p_vf_cur=0
+            P_MSG=""
+          else
+            P_MSG="目录不存在: $p_vf_full"
+          fi
+        fi ;;
+      J)
+        p_prompt_path
+        p_vf_in=$P_PATH_INPUT
+        if [ -z "$p_vf_in" ]; then
+          P_MSG="路径为空，已取消"
+        else
+          case $p_vf_in in
+            "~") p_vf_cand="$HOME" ;;
+            "~/"*) p_vf_rest=${p_vf_in#\~}; p_vf_cand="$HOME/${p_vf_rest#/}" ;;
+            /*) p_vf_cand="$p_vf_in" ;;
+            *) p_vf_cand="$p_vf_dir/$p_vf_in" ;;
+          esac
+          p_vf_cand=$(abs_path "$p_vf_cand")
+          if [ -d "$p_vf_cand" ]; then
+            p_vf_dir=$p_vf_cand
+            p_vf_cur=0
+            P_MSG="已跳转到: $p_vf_dir"
+          else
+            P_MSG="目录不存在: $p_vf_cand"
+          fi
+        fi ;;
+      ESC)
+        if [ "$p_vf_dir" = "$p_vf_start" ]; then
+          P_MSG=""
+          return
+        fi
+        p_vf_parent=$(dirname "$p_vf_dir")
+        [ -d "$p_vf_parent" ] || p_vf_parent="$p_vf_start"
+        p_vf_dir=$p_vf_parent
+        p_vf_cur=0
+        P_MSG="" ;;
+      Q|EOF)
+        P_QUIT=1; return ;;
+    esac
+  done
+}
+
+p_view_trash() {
+  p_vt_cur=0
+  while [ "$P_QUIT" -eq 0 ]; do
+    p_vt_list=$(p_list_dirs "$P_TRASH")
+    p_vt_cnt=$(p_count_lines "$p_vt_list")
+    if [ "$p_vt_cnt" -eq 0 ]; then
+      p_vt_cur=0
+    elif [ "$p_vt_cur" -ge "$p_vt_cnt" ]; then
+      p_vt_cur=$((p_vt_cnt - 1))
+    fi
+    p_frame_begin "回收站: $P_TRASH"
+    if [ "$p_vt_cnt" -eq 0 ]; then
+      printf '\033[K（回收站为空）'
+    else
+      p_window "$p_vt_cnt" "$p_vt_cur" "$P_AVAIL"
+      p_vt_i=$P_WSTART
+      p_vt_stop=$((P_WSTART + P_AVAIL))
+      [ "$p_vt_stop" -gt "$p_vt_cnt" ] && p_vt_stop=$p_vt_cnt
+      while [ "$p_vt_i" -lt "$p_vt_stop" ]; do
+        p_vt_nm=$(p_line "$p_vt_list" "$((p_vt_i + 1))")
+        if [ "$p_vt_i" -eq "$p_vt_cur" ]; then
+          printf '\033[K\033[7m> %s\033[0m\n' "$p_vt_nm"
+        else
+          printf '\033[K  %s\n' "$p_vt_nm"
+        fi
+        p_vt_i=$((p_vt_i + 1))
+      done
+    fi
+    p_frame_end "(Enter)移回仓库  (D)删除  (C)清空  (Esc)返回  (Q)退出"
+    p_read_key
+    case $PKEY in
+      UP) P_MSG=""; [ "$p_vt_cur" -gt 0 ] && p_vt_cur=$((p_vt_cur - 1)) ;;
+      DOWN) P_MSG=""; [ "$p_vt_cur" -lt $((p_vt_cnt - 1)) ] && p_vt_cur=$((p_vt_cur + 1)) ;;
+      ENTER)
+        if [ "$p_vt_cnt" -gt 0 ]; then
+          p_vt_nm=$(p_line "$p_vt_list" "$((p_vt_cur + 1))")
+          p_restore_one "$p_vt_nm"
+        fi ;;
+      D)
+        if [ "$p_vt_cnt" -gt 0 ]; then
+          p_vt_nm=$(p_line "$p_vt_list" "$((p_vt_cur + 1))")
+          p_delete_trash_one "$p_vt_nm"
+        else
+          P_MSG="回收站为空"
+        fi ;;
+      C) p_clear_trash ;;
+      ESC) P_MSG=""; return ;;
+      Q|EOF) P_QUIT=1; return ;;
+    esac
+  done
+}
+
+p_view_agent_skills() {
+  p_vs_app_name=$1
+  p_vs_app_path=$2
+  p_vs_dir="$p_vs_app_path/skills"
+  p_vs_cur=0
+  while [ "$P_QUIT" -eq 0 ]; do
+    p_vs_list=$(p_list_skill_dirs "$p_vs_dir")
+    p_vs_cnt=$(p_count_lines "$p_vs_list")
+    if [ "$p_vs_cnt" -eq 0 ]; then
+      p_vs_cur=0
+    elif [ "$p_vs_cur" -ge "$p_vs_cnt" ]; then
+      p_vs_cur=$((p_vs_cnt - 1))
+    fi
+    p_frame_begin "召回 — $p_vs_app_name: $p_vs_dir"
+    if [ "$p_vs_cnt" -eq 0 ]; then
+      printf '\033[K（没有可召回的 skill；目录: %s）' "$p_vs_dir"
+    else
+      p_window "$p_vs_cnt" "$p_vs_cur" "$P_AVAIL"
+      p_vs_i=$P_WSTART
+      p_vs_stop=$((P_WSTART + P_AVAIL))
+      [ "$p_vs_stop" -gt "$p_vs_cnt" ] && p_vs_stop=$p_vs_cnt
+      while [ "$p_vs_i" -lt "$p_vs_stop" ]; do
+        p_vs_nm=$(p_line "$p_vs_list" "$((p_vs_i + 1))")
+        p_vs_mark=$(p_skill_mark "$p_vs_nm" "$p_vs_dir/$p_vs_nm")
+        if [ -n "$p_vs_mark" ]; then
+          p_vs_show="$p_vs_nm  [$p_vs_mark]"
+        else
+          p_vs_show="$p_vs_nm"
+        fi
+        if [ "$p_vs_i" -eq "$p_vs_cur" ]; then
+          printf '\033[K\033[7m> %s\033[0m\n' "$p_vs_show"
+        else
+          printf '\033[K  %s\n' "$p_vs_show"
+        fi
+        p_vs_i=$((p_vs_i + 1))
+      done
+    fi
+    p_frame_end "(Enter)导入 new / 覆盖 modify  (Esc)返回  (Q)退出"
+    p_read_key
+    case $PKEY in
+      UP) P_MSG=""; [ "$p_vs_cur" -gt 0 ] && p_vs_cur=$((p_vs_cur - 1)) ;;
+      DOWN) P_MSG=""; [ "$p_vs_cur" -lt $((p_vs_cnt - 1)) ] && p_vs_cur=$((p_vs_cur + 1)) ;;
+      ENTER)
+        if [ "$p_vs_cnt" -gt 0 ]; then
+          p_vs_nm=$(p_line "$p_vs_list" "$((p_vs_cur + 1))")
+          p_do_recall "$p_vs_dir/$p_vs_nm" "$p_vs_nm"
+        fi ;;
+      ESC) P_MSG=""; return ;;
+      Q|EOF) P_QUIT=1; return ;;
+    esac
+  done
+}
+
+p_view_apps() {
+  p_va_cur=0
+  while [ "$P_QUIT" -eq 0 ]; do
+    p_apps_build
+    p_va_list=$P_APPS_LIST
+    p_va_cnt=$(p_count_lines "$p_va_list")
+    if [ "$p_va_cnt" -eq 0 ]; then
+      p_va_cur=0
+    elif [ "$p_va_cur" -ge "$p_va_cnt" ]; then
+      p_va_cur=$((p_va_cnt - 1))
+    fi
+    p_frame_begin "召回 — 选择 agent 应用（已安装在上，未安装在下）"
+    if [ "$p_va_cnt" -eq 0 ]; then
+      printf '\033[K（应用清单为空）'
+    else
+      p_window "$p_va_cnt" "$p_va_cur" "$P_AVAIL"
+      p_va_i=$P_WSTART
+      p_va_stop=$((P_WSTART + P_AVAIL))
+      [ "$p_va_stop" -gt "$p_va_cnt" ] && p_va_stop=$p_va_cnt
+      while [ "$p_va_i" -lt "$p_va_stop" ]; do
+        p_va_row=$(p_line "$p_va_list" "$((p_va_i + 1))")
+        p_va_nm=${p_va_row%%|*}
+        p_va_path=${p_va_row#*|}
+        if [ -d "$p_va_path" ]; then
+          p_va_flag='已安装'
+        else
+          p_va_flag='未安装'
+        fi
+        p_va_show="[$p_va_flag] $p_va_nm  $p_va_path"
+        if [ "$p_va_i" -eq "$p_va_cur" ]; then
+          printf '\033[K\033[7m> %s\033[0m\n' "$p_va_show"
+        else
+          printf '\033[K  %s\n' "$p_va_show"
+        fi
+        p_va_i=$((p_va_i + 1))
+      done
+    fi
+    p_frame_end "(Enter)查看该应用的 skill  (Esc)返回  (Q)退出"
+    p_read_key
+    case $PKEY in
+      UP) P_MSG=""; [ "$p_va_cur" -gt 0 ] && p_va_cur=$((p_va_cur - 1)) ;;
+      DOWN) P_MSG=""; [ "$p_va_cur" -lt $((p_va_cnt - 1)) ] && p_va_cur=$((p_va_cur + 1)) ;;
+      ENTER)
+        if [ "$p_va_cnt" -gt 0 ]; then
+          p_va_row=$(p_line "$p_va_list" "$((p_va_cur + 1))")
+          p_va_nm=${p_va_row%%|*}
+          p_va_path=${p_va_row#*|}
+          P_MSG=""
+          p_view_agent_skills "$p_va_nm" "$p_va_path"
+          P_MSG=""
+        fi ;;
+      ESC) P_MSG=""; return ;;
+      Q|EOF) P_QUIT=1; return ;;
+    esac
+  done
+}
+
+p_view_main() {
+  p_vm_cur=0
+  while [ "$P_QUIT" -eq 0 ]; do
+    p_vm_list=$(p_list_skill_dirs "$P_SKILLS")
+    p_vm_cnt=$(p_count_lines "$p_vm_list")
+    if [ "$p_vm_cnt" -eq 0 ]; then
+      p_vm_cur=0
+    elif [ "$p_vm_cur" -ge "$p_vm_cnt" ]; then
+      p_vm_cur=$((p_vm_cnt - 1))
+    fi
+    p_frame_begin "技能管理面板 — 仓库: $P_REPO"
+    if [ "$p_vm_cnt" -eq 0 ]; then
+      printf '\033[K（当前仓库暂无技能）'
+    else
+      p_window "$p_vm_cnt" "$p_vm_cur" "$P_AVAIL"
+      p_vm_i=$P_WSTART
+      p_vm_stop=$((P_WSTART + P_AVAIL))
+      [ "$p_vm_stop" -gt "$p_vm_cnt" ] && p_vm_stop=$p_vm_cnt
+      while [ "$p_vm_i" -lt "$p_vm_stop" ]; do
+        p_vm_nm=$(p_line "$p_vm_list" "$((p_vm_i + 1))")
+        if [ "$p_vm_i" -eq "$p_vm_cur" ]; then
+          printf '\033[K\033[7m> %s\033[0m\n' "$p_vm_nm"
+        else
+          printf '\033[K  %s\n' "$p_vm_nm"
+        fi
+        p_vm_i=$((p_vm_i + 1))
+      done
+    fi
+    p_frame_end "(I)导入  (D)移动到回收站  (R)召回  (T)回收站  (Q)退出"
+    p_read_key
+    case $PKEY in
+      UP) P_MSG=""; [ "$p_vm_cur" -gt 0 ] && p_vm_cur=$((p_vm_cur - 1)) ;;
+      DOWN) P_MSG=""; [ "$p_vm_cur" -lt $((p_vm_cnt - 1)) ] && p_vm_cur=$((p_vm_cur + 1)) ;;
+      D)
+        if [ "$p_vm_cnt" -gt 0 ]; then
+          p_vm_nm=$(p_line "$p_vm_list" "$((p_vm_cur + 1))")
+          p_trash_one "$p_vm_nm"
+        else
+          P_MSG="没有可移动的 skill"
+        fi ;;
+      I) P_MSG=""; p_view_files ;;
+      R) P_MSG=""; p_view_apps ;;
+      T) P_MSG=""; p_view_trash ;;
+      Q|EOF) P_QUIT=1 ;;
+    esac
+  done
+}
+
+run_panel() {
+  if [ ! -t 0 ] || [ ! -t 1 ]; then
+    die 2 "--panel 需要在交互式终端中运行（stdin 和 stdout 都必须是终端）"
+  fi
+  command -v stty >/dev/null 2>&1 || die 2 "缺少 stty 命令，无法运行 --panel"
+  if [ -d "$REPO_ROOT/skills" ]; then
+    P_SKILLS="$REPO_ROOT/skills"
+  elif p_repo_has_direct_skill; then
+    P_SKILLS="$REPO_ROOT"
+  else
+    P_SKILLS="$REPO_ROOT/skills"
+  fi
+  P_REPO="$REPO_ROOT"
+  P_TRASH="$(dirname "$REPO_ROOT")/.trash"
+  P_BACKUP_DIR="$REPO_ROOT/.backup"
+  P_MSG=""
+  P_QUIT=0
+  PKEY=""
+  PANEL_STTY=$(stty -g 2>/dev/null) || die 2 "无法保存终端状态"
+  stty -echo -icanon min 1 time 0 2>/dev/null || die 2 "无法切换终端到交互模式"
+  PANEL_ACTIVE=1
+  p_view_main
+  stty "$PANEL_STTY" 2>/dev/null || true
+  PANEL_ACTIVE=0
+  printf '\033[?25h\033[0m\033[2J\033[H'
+}
+
+
+if [ "$panel" -eq 1 ]; then
+  if [ -n "$skill" ] || [ -n "$mode" ] || [ "$recall" -eq 1 ] || [ "$dry" -eq 1 ] || [ "$force" -eq 1 ] || [ -n "$out_path" ] || [ -n "$backup_dir_opt" ] || [ -n "$global_dir" ] || [ -n "$skills_dir_opt" ]; then
+    die 2 "--panel 不能与技能名或其他选项一起使用（见 --help）"
+  fi
+  run_panel
+  exit 0
+fi
 
 [ -n "$skill" ] || die 2 "缺少技能名（位置参数或 --skill <名>）"
 printf '%s' "$skill" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' \
