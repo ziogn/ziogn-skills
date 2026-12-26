@@ -732,6 +732,282 @@ p_view_apps() {
   done
 }
 
+p_sel_has() {
+  printf '%s\n' "$P_SEL" | grep -Fx "$1" >/dev/null 2>&1
+}
+
+p_sel_count() {
+  printf '%s\n' "$P_SEL" | grep -c . || true
+}
+
+p_sel_toggle() {
+  if p_sel_has "$1"; then
+    P_SEL=$(printf '%s\n' "$P_SEL" | grep -Fxv "$1" || true)
+  else
+    P_SEL="${P_SEL:+$P_SEL$p_nl}$1"
+  fi
+}
+
+p_result_add() {
+  P_RESULT="${P_RESULT:+$P_RESULT$p_nl}$1"
+}
+
+p_lookup_app_path() {
+  p_la_nm=$1
+  p_apps_build
+  p_la_rest="${P_APPS_LIST}${p_nl}"
+  while [ -n "$p_la_rest" ]; do
+    p_la_line=${p_la_rest%%"$p_nl"*}
+    p_la_rest=${p_la_rest#*"$p_nl"}
+    if [ "${p_la_line%%|*}" = "$p_la_nm" ]; then
+      printf '%s\n' "${p_la_line#*|}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+p_install_one() {
+  p_io_skill=$1
+  p_io_app=$2
+  p_io_root=$3
+  p_io_how=$4
+  p_io_src="$P_SKILLS/$p_io_skill"
+  p_io_dir="$p_io_root/skills"
+  p_io_dst="$p_io_dir/$p_io_skill"
+  if [ ! -d "$p_io_src" ] || [ ! -f "$p_io_src/SKILL.md" ]; then
+    p_result_add "$p_io_app: 失败，仓库技能目录不存在或缺少 SKILL.md: $p_io_src"
+    return 0
+  fi
+  p_io_real=$(CDPATH= cd -P "$p_io_src" && pwd) || {
+    p_result_add "$p_io_app: 失败，无法解析技能目录: $p_io_src"
+    return 0
+  }
+  p_io_over=0
+  if exists "$p_io_dst"; then
+    p_io_over=1
+  fi
+  if ! mkdir -p "$p_io_dir" 2>/dev/null; then
+    p_result_add "$p_io_app: 失败，无法创建目录: $p_io_dir"
+    return 0
+  fi
+  if [ "$p_io_how" = symlink ]; then
+    if [ "$p_io_over" -eq 1 ]; then
+      if [ -L "$p_io_dst" ]; then
+        rm -f "$p_io_dst" 2>/dev/null || true
+      else
+        rm -R "$p_io_dst" 2>/dev/null || true
+      fi
+      if exists "$p_io_dst"; then
+        p_result_add "$p_io_app: 失败，无法删除旧目标: $p_io_dst"
+        return 0
+      fi
+    fi
+    if ln -s "$p_io_real" "$p_io_dst" 2>/dev/null; then
+      if [ "$p_io_over" -eq 1 ]; then
+        p_result_add "$p_io_app: 已覆盖并软链 $p_io_dst -> $p_io_real"
+      else
+        p_result_add "$p_io_app: 已软链 $p_io_dst -> $p_io_real"
+      fi
+    else
+      p_result_add "$p_io_app: 失败，创建软链失败: $p_io_dst"
+    fi
+    return 0
+  fi
+  p_io_stage="$p_io_dir/.skill-helper-panel-staging-$p_io_skill-$$"
+  rm -R "$p_io_stage" 2>/dev/null || true
+  if ! mkdir -p "$p_io_stage" 2>/dev/null; then
+    p_result_add "$p_io_app: 失败，无法创建暂存目录: $p_io_stage"
+    return 0
+  fi
+  if ! cp -R -p "$p_io_src" "$p_io_stage/$p_io_skill"; then
+    rm -R "$p_io_stage" 2>/dev/null || true
+    p_result_add "$p_io_app: 失败，复制失败: $p_io_src"
+    return 0
+  fi
+  if exists "$p_io_dst"; then
+    if [ -L "$p_io_dst" ]; then
+      rm -f "$p_io_dst" 2>/dev/null || true
+    else
+      rm -R "$p_io_dst" 2>/dev/null || true
+    fi
+    if exists "$p_io_dst"; then
+      rm -R "$p_io_stage" 2>/dev/null || true
+      p_result_add "$p_io_app: 失败，无法删除旧目标: $p_io_dst"
+      return 0
+    fi
+  fi
+  if ! mv "$p_io_stage/$p_io_skill" "$p_io_dst"; then
+    rm -R "$p_io_stage" 2>/dev/null || true
+    p_result_add "$p_io_app: 失败，落位失败: $p_io_dst"
+    return 0
+  fi
+  rmdir "$p_io_stage" 2>/dev/null || true
+  if [ "$p_io_over" -eq 1 ]; then
+    p_result_add "$p_io_app: 已覆盖并复制到 $p_io_dst"
+  else
+    p_result_add "$p_io_app: 已复制到 $p_io_dst"
+  fi
+}
+
+p_do_install_all() {
+  p_di_skill=$1
+  p_di_how=$2
+  P_RESULT=""
+  p_di_rest="${P_SEL}${p_nl}"
+  while [ -n "$p_di_rest" ]; do
+    p_di_nm=${p_di_rest%%"$p_nl"*}
+    p_di_rest=${p_di_rest#*"$p_nl"}
+    [ -n "$p_di_nm" ] || continue
+    if p_di_root=$(p_lookup_app_path "$p_di_nm"); then
+      p_install_one "$p_di_skill" "$p_di_nm" "$p_di_root" "$p_di_how"
+    else
+      p_result_add "$p_di_nm: 失败，未找到应用路径"
+    fi
+  done
+}
+
+p_view_result() {
+  p_vr_title=$1
+  p_vr_cur=0
+  while [ "$P_QUIT" -eq 0 ]; do
+    p_vr_cnt=$(p_count_lines "$P_RESULT")
+    if [ "$p_vr_cnt" -eq 0 ]; then
+      p_vr_cur=0
+    elif [ "$p_vr_cur" -ge "$p_vr_cnt" ]; then
+      p_vr_cur=$((p_vr_cnt - 1))
+    fi
+    p_frame_begin "$p_vr_title"
+    if [ "$p_vr_cnt" -eq 0 ]; then
+      printf '\033[K（没有结果）'
+    else
+      p_window "$p_vr_cnt" "$p_vr_cur" "$P_AVAIL"
+      p_vr_i=$P_WSTART
+      p_vr_stop=$((P_WSTART + P_AVAIL))
+      [ "$p_vr_stop" -gt "$p_vr_cnt" ] && p_vr_stop=$p_vr_cnt
+      while [ "$p_vr_i" -lt "$p_vr_stop" ]; do
+        p_vr_line=$(p_line "$P_RESULT" "$((p_vr_i + 1))")
+        if [ "$p_vr_i" -eq "$p_vr_cur" ]; then
+          printf '\033[K\033[7m> %s\033[0m\n' "$p_vr_line"
+        else
+          printf '\033[K  %s\n' "$p_vr_line"
+        fi
+        p_vr_i=$((p_vr_i + 1))
+      done
+    fi
+    P_MSG=""
+    p_frame_end "(Enter)返回应用列表  (Up/Down)翻看  (Q)退出"
+    p_read_key
+    case $PKEY in
+      UP) [ "$p_vr_cur" -gt 0 ] && p_vr_cur=$((p_vr_cur - 1)) ;;
+      DOWN) [ "$p_vr_cur" -lt $((p_vr_cnt - 1)) ] && p_vr_cur=$((p_vr_cur + 1)) ;;
+      ENTER|ESC) return ;;
+      Q|EOF) P_QUIT=1; return ;;
+    esac
+  done
+}
+
+p_view_install_mode() {
+  p_im_skill=$1
+  while [ "$P_QUIT" -eq 0 ]; do
+    p_frame_begin "安装方式 — 技能: $p_im_skill（已选 $(p_sel_count) 个应用）"
+    printf '\033[K  A) 复制: 把技能目录复制到目标应用的 skills 目录\n'
+    printf '\033[K  B) 软链: 在目标应用 skills 目录建指向仓库技能目录的软链\n'
+    P_MSG=""
+    p_frame_end "(A)复制  (B)软链  (Esc)返回  (Q)退出"
+    p_read_key
+    case $PKEY in
+      A) p_do_install_all "$p_im_skill" copy; p_view_result "安装结果 — $p_im_skill（复制）"; return ;;
+      B) p_do_install_all "$p_im_skill" symlink; p_view_result "安装结果 — $p_im_skill（软链）"; return ;;
+      ESC) P_MSG=""; return ;;
+      Q|EOF) P_QUIT=1; return ;;
+    esac
+  done
+}
+
+p_view_apps_install() {
+  p_ai_skill=$1
+  p_ai_cur=0
+  P_SEL=""
+  while [ "$P_QUIT" -eq 0 ]; do
+    p_apps_build
+    p_ai_list=$P_APPS_LIST
+    p_ai_cnt=$(p_count_lines "$p_ai_list")
+    if [ "$p_ai_cnt" -eq 0 ]; then
+      p_ai_cur=0
+    elif [ "$p_ai_cur" -ge "$p_ai_cnt" ]; then
+      p_ai_cur=$((p_ai_cnt - 1))
+    fi
+    p_frame_begin "安装 — 技能: $p_ai_skill（已安装在上，未安装在下）"
+    if [ "$p_ai_cnt" -eq 0 ]; then
+      printf '\033[K（应用清单为空）'
+    else
+      p_window "$p_ai_cnt" "$p_ai_cur" "$P_AVAIL"
+      p_ai_i=$P_WSTART
+      p_ai_stop=$((P_WSTART + P_AVAIL))
+      [ "$p_ai_stop" -gt "$p_ai_cnt" ] && p_ai_stop=$p_ai_cnt
+      while [ "$p_ai_i" -lt "$p_ai_stop" ]; do
+        p_ai_row=$(p_line "$p_ai_list" "$((p_ai_i + 1))")
+        p_ai_nm=${p_ai_row%%|*}
+        p_ai_path=${p_ai_row#*|}
+        if [ -d "$p_ai_path" ]; then
+          p_ai_flag='已安装'
+        else
+          p_ai_flag='未安装'
+        fi
+        if p_sel_has "$p_ai_nm"; then
+          p_ai_mark='[x]'
+        else
+          p_ai_mark='[ ]'
+        fi
+        p_ai_show="$p_ai_mark [$p_ai_flag] $p_ai_nm  $p_ai_path"
+        if [ "$p_ai_i" -eq "$p_ai_cur" ]; then
+          if p_sel_has "$p_ai_nm"; then
+            printf '\033[K\033[32m\033[7m> %s\033[0m\n' "$p_ai_show"
+          else
+            printf '\033[K\033[7m> %s\033[0m\n' "$p_ai_show"
+          fi
+        else
+          if p_sel_has "$p_ai_nm"; then
+            printf '\033[K\033[32m  %s\033[0m\n' "$p_ai_show"
+          else
+            printf '\033[K  %s\n' "$p_ai_show"
+          fi
+        fi
+        p_ai_i=$((p_ai_i + 1))
+      done
+    fi
+    p_frame_end "(Space)勾选/取消  (Enter)选择安装方式  (Esc)返回  (Q)退出"
+    p_read_key
+    case $PKEY in
+      UP) P_MSG=""; [ "$p_ai_cur" -gt 0 ] && p_ai_cur=$((p_ai_cur - 1)) ;;
+      DOWN) P_MSG=""; [ "$p_ai_cur" -lt $((p_ai_cnt - 1)) ] && p_ai_cur=$((p_ai_cur + 1)) ;;
+      " ")
+        if [ "$p_ai_cnt" -gt 0 ]; then
+          p_ai_row=$(p_line "$p_ai_list" "$((p_ai_cur + 1))")
+          p_ai_nm=${p_ai_row%%|*}
+          p_ai_path=${p_ai_row#*|}
+          if [ -d "$p_ai_path" ]; then
+            p_sel_toggle "$p_ai_nm"
+            P_MSG=""
+          else
+            P_MSG="未安装应用不能选择: $p_ai_nm"
+          fi
+        fi ;;
+      ENTER)
+        if [ "$(p_sel_count)" -eq 0 ]; then
+          P_MSG="请先用空格至少勾选一个应用"
+        else
+          P_MSG=""
+          p_view_install_mode "$p_ai_skill"
+          P_MSG=""
+        fi ;;
+      ESC) P_MSG=""; return ;;
+      Q|EOF) P_QUIT=1; return ;;
+    esac
+  done
+}
+
 p_view_main() {
   p_vm_cur=0
   while [ "$P_QUIT" -eq 0 ]; do
@@ -760,11 +1036,18 @@ p_view_main() {
         p_vm_i=$((p_vm_i + 1))
       done
     fi
-    p_frame_end "(I)导入  (D)移动到回收站  (R)召回  (T)回收站  (Q)退出"
+    p_frame_end "(Enter)安装到应用  (I)导入  (D)移动到回收站  (R)召回  (T)回收站  (Q)退出"
     p_read_key
     case $PKEY in
       UP) P_MSG=""; [ "$p_vm_cur" -gt 0 ] && p_vm_cur=$((p_vm_cur - 1)) ;;
       DOWN) P_MSG=""; [ "$p_vm_cur" -lt $((p_vm_cnt - 1)) ] && p_vm_cur=$((p_vm_cur + 1)) ;;
+      ENTER)
+        if [ "$p_vm_cnt" -gt 0 ]; then
+          p_vm_nm=$(p_line "$p_vm_list" "$((p_vm_cur + 1))")
+          P_MSG=""
+          p_view_apps_install "$p_vm_nm"
+          P_MSG=""
+        fi ;;
       D)
         if [ "$p_vm_cnt" -gt 0 ]; then
           p_vm_nm=$(p_line "$p_vm_list" "$((p_vm_cur + 1))")
