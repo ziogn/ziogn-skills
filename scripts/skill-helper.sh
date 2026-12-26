@@ -665,6 +665,9 @@ p_view_agent_skills() {
         if [ "$p_vs_cnt" -gt 0 ]; then
           p_vs_nm=$(p_line "$p_vs_list" "$((p_vs_cur + 1))")
           p_do_recall "$p_vs_dir/$p_vs_nm" "$p_vs_nm"
+          case $P_MSG in
+            已导入:*|已覆盖:*) return ;;
+          esac
         fi ;;
       ESC) P_MSG=""; return ;;
       Q|EOF) P_QUIT=1; return ;;
