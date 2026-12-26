@@ -1,0 +1,7 @@
+{
+  "baseUrl": "http://127.0.0.1:8787",
+  "username": "demo",
+  "password": "demo-pass",
+  "remark": "zapi 示例订单",
+  "userId": 2
+}
