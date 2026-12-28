@@ -211,24 +211,141 @@ p_repo_has_direct_skill() {
   return 1
 }
 
+p_color_init() {
+  if [ -n "${NO_COLOR:-}" ] || [ -z "${TERM:-}" ] || [ "$TERM" = dumb ]; then
+    P_COLOR=0
+  else
+    P_COLOR=1
+  fi
+  P_S_RESET=''
+  P_S_TITLE=''
+  P_S_SEL=''
+  P_S_OK=''
+  P_S_DIM=''
+  P_S_MSG=''
+  P_S_FOOT=''
+  if [ "$P_COLOR" -eq 1 ]; then
+    P_S_RESET=$(printf '\033[0m')
+    P_S_TITLE=$(printf '\033[1;36m')
+    P_S_SEL=$(printf '\033[1;37;44m')
+    P_S_OK=$(printf '\033[32m')
+    P_S_DIM=$(printf '\033[2m')
+    P_S_MSG=$(printf '\033[1;33m')
+    P_S_FOOT=$(printf '\033[7m')
+  fi
+}
+
+p_fit() {
+  p_ft_s=$1
+  p_ft_w=$2
+  case $p_ft_w in ''|*[!0-9]*) p_ft_w=80 ;; esac
+  printf '%s\n' "$p_ft_s" | awk -v max="$p_ft_w" '
+    function cw(c) { return (c ~ /[　-鿿＀-￯]/) ? 2 : 1 }
+    {
+      s = $0; out = ""; cur = 0; trunc = 0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1); w = cw(c)
+        if (cur + w > max) { trunc = 1; break }
+        out = out c; cur += w
+      }
+      if (trunc && max >= 1) {
+        while (cur > max - 1 && length(out) > 0) {
+          last = substr(out, length(out), 1)
+          cur -= cw(last)
+          out = substr(out, 1, length(out) - 1)
+        }
+        out = out "…"; cur += 1
+      }
+      while (cur < max) { out = out " "; cur += 1 }
+      print out
+    }'
+}
+
+p_title_bar() {
+  printf '%s\n' "$1" | awk -v cols="$P_COLS" '
+    function cw(c) { return (c ~ /[　-鿿＀-￯]/) ? 2 : 1 }
+    function clip(s, max,   out, cur, i, c, w, trunc, last) {
+      out = ""; cur = 0; trunc = 0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1); w = cw(c)
+        if (cur + w > max) { trunc = 1; break }
+        out = out c; cur += w
+      }
+      if (trunc && max >= 1) {
+        while (cur > max - 1 && length(out) > 0) {
+          last = substr(out, length(out), 1)
+          cur -= cw(last)
+          out = substr(out, 1, length(out) - 1)
+        }
+        out = out "…"
+      }
+      return out
+    }
+    {
+      t = clip($0, cols - 4); tw = 0
+      for (i = 1; i <= length(t); i++) tw += cw(substr(t, i, 1))
+      fill = cols - 3 - tw; if (fill < 0) fill = 0
+      line = "❯ " t " "
+      for (i = 0; i < fill; i++) line = line "─"
+      print line
+    }'
+}
+
+p_row() {
+  p_rw=$(p_fit "  $1" "$P_COLS")
+  printf '\033[K%s\033[0m\n' "$p_rw"
+}
+
+p_row_sel() {
+  p_rw=$(p_fit "▸ $1" "$P_COLS")
+  printf '\033[K%s%s\033[0m\n' "$P_S_SEL" "$p_rw"
+}
+
+p_row_ok() {
+  p_rw=$(p_fit "  $1" "$P_COLS")
+  printf '\033[K%s%s\033[0m\n' "$P_S_OK" "$p_rw"
+}
+
+p_row_dim() {
+  p_rw=$(p_fit "  $1" "$P_COLS")
+  printf '\033[K%s%s\033[0m\n' "$P_S_DIM" "$p_rw"
+}
+
+p_row_empty() {
+  p_rw=$(p_fit "  $1" "$P_COLS")
+  printf '\033[K%s%s\033[0m\n' "$P_S_DIM" "$p_rw"
+}
+
 p_clear() { printf '\033[H\033[2J'; }
 
 p_frame_begin() {
   p_fb_size=$(stty size 2>/dev/null || printf '24 80')
   p_fb_rows=${p_fb_size%% *}
+  p_fb_cols=${p_fb_size#* }
   case $p_fb_rows in ''|*[!0-9]*) p_fb_rows=24 ;; esac
+  case $p_fb_cols in ''|*[!0-9]*) p_fb_cols=80 ;; esac
   [ "$p_fb_rows" -ge 6 ] || p_fb_rows=6
+  [ "$p_fb_cols" -ge 24 ] || p_fb_cols=24
   P_ROWS=$p_fb_rows
+  P_COLS=$p_fb_cols
   P_AVAIL=$((P_ROWS - 3))
   [ "$P_AVAIL" -ge 1 ] || P_AVAIL=1
   p_clear
-  printf '\033[?25l\033[1;1H%s\033[K' "$1"
+  printf '\033[?25l'
+  p_fb_title=$(p_title_bar "$1")
+  printf '\033[1;1H\033[K%s%s\033[0m' "$P_S_TITLE" "$p_fb_title"
   printf '\033[2;1H'
 }
 
 p_frame_end() {
-  printf '\033[%d;1H\033[K%s' "$((P_ROWS - 1))" "$P_MSG"
-  printf '\033[%d;1H\033[7m %s \033[0m\033[?25h' "$P_ROWS" "$1"
+  if [ -n "$P_MSG" ]; then
+    p_fe_msg=$(p_fit "● $P_MSG" "$P_COLS")
+    printf '\033[%d;1H\033[K%s%s\033[0m' "$((P_ROWS - 1))" "$P_S_MSG" "$p_fe_msg"
+  else
+    printf '\033[%d;1H\033[K' "$((P_ROWS - 1))"
+  fi
+  p_fe_keys=$(p_fit " $1" "$P_COLS")
+  printf '\033[%d;1H\033[K%s%s\033[0m\033[?25h' "$P_ROWS" "$P_S_FOOT" "$p_fe_keys"
 }
 
 p_line() { printf '%s\n' "$1" | sed -n "${2}p"; }
@@ -282,7 +399,7 @@ p_read_key() {
 
 p_prompt_path() {
   stty "$PANEL_STTY" 2>/dev/null || true
-  printf '\033[%d;1H\033[K跳转到路径: \033[?25h' "$((P_ROWS - 1))"
+  printf '\033[%d;1H\033[K%s跳转到路径: %s\033[?25h' "$((P_ROWS - 1))" "$P_S_MSG" "$P_S_RESET"
   p_pp_in=""
   IFS= read -r p_pp_in || p_pp_in=""
   stty -echo -icanon min 1 time 0 2>/dev/null || true
@@ -494,7 +611,7 @@ p_view_files() {
     fi
     p_frame_begin "导入 — 浏览目录（回车进入目录；含 SKILL.md 的目录回车导入）: $p_vf_dir"
     if [ "$p_vf_cnt" -eq 0 ]; then
-      printf '\033[K（没有子目录）'
+      p_row_empty "（没有子目录）"
     else
       p_window "$p_vf_cnt" "$p_vf_cur" "$P_AVAIL"
       p_vf_i=$P_WSTART
@@ -503,9 +620,9 @@ p_view_files() {
       while [ "$p_vf_i" -lt "$p_vf_stop" ]; do
         p_vf_nm=$(p_line "$p_vf_list" "$((p_vf_i + 1))")
         if [ "$p_vf_i" -eq "$p_vf_cur" ]; then
-          printf '\033[K\033[7m> %s/\033[0m\n' "$p_vf_nm"
+          p_row_sel "$p_vf_nm/"
         else
-          printf '\033[K  %s/\n' "$p_vf_nm"
+          p_row "$p_vf_nm/"
         fi
         p_vf_i=$((p_vf_i + 1))
       done
@@ -579,7 +696,7 @@ p_view_trash() {
     fi
     p_frame_begin "回收站: $P_TRASH"
     if [ "$p_vt_cnt" -eq 0 ]; then
-      printf '\033[K（回收站为空）'
+      p_row_empty "（回收站为空）"
     else
       p_window "$p_vt_cnt" "$p_vt_cur" "$P_AVAIL"
       p_vt_i=$P_WSTART
@@ -588,9 +705,9 @@ p_view_trash() {
       while [ "$p_vt_i" -lt "$p_vt_stop" ]; do
         p_vt_nm=$(p_line "$p_vt_list" "$((p_vt_i + 1))")
         if [ "$p_vt_i" -eq "$p_vt_cur" ]; then
-          printf '\033[K\033[7m> %s\033[0m\n' "$p_vt_nm"
+          p_row_sel "$p_vt_nm"
         else
-          printf '\033[K  %s\n' "$p_vt_nm"
+          p_row "$p_vt_nm"
         fi
         p_vt_i=$((p_vt_i + 1))
       done
@@ -634,7 +751,7 @@ p_view_agent_skills() {
     fi
     p_frame_begin "召回 — $p_vs_app_name: $p_vs_dir"
     if [ "$p_vs_cnt" -eq 0 ]; then
-      printf '\033[K（没有可召回的 skill；目录: %s）' "$p_vs_dir"
+      p_row_empty "（没有可召回的 skill；目录: $p_vs_dir）"
     else
       p_window "$p_vs_cnt" "$p_vs_cur" "$P_AVAIL"
       p_vs_i=$P_WSTART
@@ -649,9 +766,11 @@ p_view_agent_skills() {
           p_vs_show="$p_vs_nm"
         fi
         if [ "$p_vs_i" -eq "$p_vs_cur" ]; then
-          printf '\033[K\033[7m> %s\033[0m\n' "$p_vs_show"
+          p_row_sel "$p_vs_show"
+        elif [ -n "$p_vs_mark" ]; then
+          p_row_ok "$p_vs_show"
         else
-          printf '\033[K  %s\n' "$p_vs_show"
+          p_row "$p_vs_show"
         fi
         p_vs_i=$((p_vs_i + 1))
       done
@@ -688,7 +807,7 @@ p_view_apps() {
     fi
     p_frame_begin "召回 — 选择 agent 应用（已安装在上，未安装在下）"
     if [ "$p_va_cnt" -eq 0 ]; then
-      printf '\033[K（应用清单为空）'
+      p_row_empty "（应用清单为空）"
     else
       p_window "$p_va_cnt" "$p_va_cur" "$P_AVAIL"
       p_va_i=$P_WSTART
@@ -705,9 +824,11 @@ p_view_apps() {
         fi
         p_va_show="[$p_va_flag] $p_va_nm  $p_va_path"
         if [ "$p_va_i" -eq "$p_va_cur" ]; then
-          printf '\033[K\033[7m> %s\033[0m\n' "$p_va_show"
+          p_row_sel "$p_va_show"
+        elif [ -d "$p_va_path" ]; then
+          p_row "$p_va_show"
         else
-          printf '\033[K  %s\n' "$p_va_show"
+          p_row_dim "$p_va_show"
         fi
         p_va_i=$((p_va_i + 1))
       done
@@ -879,7 +1000,7 @@ p_view_result() {
     fi
     p_frame_begin "$p_vr_title"
     if [ "$p_vr_cnt" -eq 0 ]; then
-      printf '\033[K（没有结果）'
+      p_row_empty "（没有结果）"
     else
       p_window "$p_vr_cnt" "$p_vr_cur" "$P_AVAIL"
       p_vr_i=$P_WSTART
@@ -888,9 +1009,9 @@ p_view_result() {
       while [ "$p_vr_i" -lt "$p_vr_stop" ]; do
         p_vr_line=$(p_line "$P_RESULT" "$((p_vr_i + 1))")
         if [ "$p_vr_i" -eq "$p_vr_cur" ]; then
-          printf '\033[K\033[7m> %s\033[0m\n' "$p_vr_line"
+          p_row_sel "$p_vr_line"
         else
-          printf '\033[K  %s\n' "$p_vr_line"
+          p_row "$p_vr_line"
         fi
         p_vr_i=$((p_vr_i + 1))
       done
@@ -911,8 +1032,8 @@ p_view_install_mode() {
   p_im_skill=$1
   while [ "$P_QUIT" -eq 0 ]; do
     p_frame_begin "安装方式 — 技能: $p_im_skill（已选 $(p_sel_count) 个应用）"
-    printf '\033[K  A) 复制: 把技能目录复制到目标应用的 skills 目录\n'
-    printf '\033[K  B) 软链: 在目标应用 skills 目录建指向仓库技能目录的软链\n'
+    p_row "A) 复制: 把技能目录复制到目标应用的 skills 目录"
+    p_row "B) 软链: 在目标应用 skills 目录建指向仓库技能目录的软链"
     P_MSG=""
     p_frame_end "(A)复制  (B)软链  (Esc)返回  (Q)退出"
     p_read_key
@@ -940,7 +1061,7 @@ p_view_apps_install() {
     fi
     p_frame_begin "安装 — 技能: $p_ai_skill（已安装在上，未安装在下）"
     if [ "$p_ai_cnt" -eq 0 ]; then
-      printf '\033[K（应用清单为空）'
+      p_row_empty "（应用清单为空）"
     else
       p_window "$p_ai_cnt" "$p_ai_cur" "$P_AVAIL"
       p_ai_i=$P_WSTART
@@ -956,23 +1077,19 @@ p_view_apps_install() {
           p_ai_flag='未安装'
         fi
         if p_sel_has "$p_ai_nm"; then
-          p_ai_mark='[x]'
+          p_ai_mark='[✓]'
         else
           p_ai_mark='[ ]'
         fi
         p_ai_show="$p_ai_mark [$p_ai_flag] $p_ai_nm  $p_ai_path"
         if [ "$p_ai_i" -eq "$p_ai_cur" ]; then
-          if p_sel_has "$p_ai_nm"; then
-            printf '\033[K\033[32m\033[7m> %s\033[0m\n' "$p_ai_show"
-          else
-            printf '\033[K\033[7m> %s\033[0m\n' "$p_ai_show"
-          fi
+          p_row_sel "$p_ai_show"
+        elif p_sel_has "$p_ai_nm"; then
+          p_row_ok "$p_ai_show"
+        elif [ -d "$p_ai_path" ]; then
+          p_row "$p_ai_show"
         else
-          if p_sel_has "$p_ai_nm"; then
-            printf '\033[K\033[32m  %s\033[0m\n' "$p_ai_show"
-          else
-            printf '\033[K  %s\n' "$p_ai_show"
-          fi
+          p_row_dim "$p_ai_show"
         fi
         p_ai_i=$((p_ai_i + 1))
       done
@@ -1020,7 +1137,7 @@ p_view_main() {
     fi
     p_frame_begin "技能管理面板 — 仓库: $P_REPO"
     if [ "$p_vm_cnt" -eq 0 ]; then
-      printf '\033[K（当前仓库暂无技能）'
+      p_row_empty "（当前仓库暂无技能）"
     else
       p_window "$p_vm_cnt" "$p_vm_cur" "$P_AVAIL"
       p_vm_i=$P_WSTART
@@ -1029,9 +1146,9 @@ p_view_main() {
       while [ "$p_vm_i" -lt "$p_vm_stop" ]; do
         p_vm_nm=$(p_line "$p_vm_list" "$((p_vm_i + 1))")
         if [ "$p_vm_i" -eq "$p_vm_cur" ]; then
-          printf '\033[K\033[7m> %s\033[0m\n' "$p_vm_nm"
+          p_row_sel "$p_vm_nm"
         else
-          printf '\033[K  %s\n' "$p_vm_nm"
+          p_row "$p_vm_nm"
         fi
         p_vm_i=$((p_vm_i + 1))
       done
@@ -1081,6 +1198,8 @@ run_panel() {
   P_MSG=""
   P_QUIT=0
   PKEY=""
+  P_COLOR=0
+  p_color_init
   PANEL_STTY=$(stty -g 2>/dev/null) || die 2 "无法保存终端状态"
   stty -echo -icanon min 1 time 0 2>/dev/null || die 2 "无法切换终端到交互模式"
   PANEL_ACTIVE=1
