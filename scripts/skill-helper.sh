@@ -293,27 +293,32 @@ p_title_bar() {
 
 p_row() {
   p_rw=$(p_fit "  $1" "$P_COLS")
-  printf '\033[K%s\033[0m\n' "$p_rw"
+  p_buf_add "$p_rw"
 }
 
 p_row_sel() {
   p_rw=$(p_fit "▸ $1" "$P_COLS")
-  printf '\033[K%s%s\033[0m\n' "$P_S_SEL" "$p_rw"
+  p_buf_add "$P_S_SEL$p_rw"
 }
 
 p_row_ok() {
   p_rw=$(p_fit "  $1" "$P_COLS")
-  printf '\033[K%s%s\033[0m\n' "$P_S_OK" "$p_rw"
+  p_buf_add "$P_S_OK$p_rw"
 }
 
 p_row_dim() {
   p_rw=$(p_fit "  $1" "$P_COLS")
-  printf '\033[K%s%s\033[0m\n' "$P_S_DIM" "$p_rw"
+  p_buf_add "$P_S_DIM$p_rw"
 }
 
 p_row_empty() {
   p_rw=$(p_fit "  $1" "$P_COLS")
-  printf '\033[K%s%s\033[0m\n' "$P_S_DIM" "$p_rw"
+  p_buf_add "$P_S_DIM$p_rw"
+}
+
+p_buf_add() {
+  P_BUF="${P_BUF}$1$p_nl"
+  P_BUF_N=$((P_BUF_N + 1))
 }
 
 p_clear() { printf '\033[H\033[2J'; }
@@ -330,22 +335,52 @@ p_frame_begin() {
   P_COLS=$p_fb_cols
   P_AVAIL=$((P_ROWS - 3))
   [ "$P_AVAIL" -ge 1 ] || P_AVAIL=1
-  p_clear
+  p_fb_new=0
+  if [ "${P_PREV_ROWS:-}" != "$P_ROWS" ] || [ "${P_PREV_COLS:-}" != "$P_COLS" ]; then
+    p_fb_new=1
+  fi
+  P_PREV_ROWS=$P_ROWS
+  P_PREV_COLS=$P_COLS
+  if [ "$p_fb_new" -eq 1 ]; then
+    p_clear
+    P_REDRAW=1
+  fi
   printf '\033[?25l'
+  P_BUF=""
+  P_BUF_N=0
   p_fb_title=$(p_title_bar "$1")
-  printf '\033[1;1H\033[K%s%s\033[0m' "$P_S_TITLE" "$p_fb_title"
-  printf '\033[2;1H'
+  p_buf_add "$P_S_TITLE$p_fb_title"
 }
 
 p_frame_end() {
+  while [ "$P_BUF_N" -lt "$((P_ROWS - 2))" ]; do
+    p_buf_add ""
+  done
   if [ -n "$P_MSG" ]; then
     p_fe_msg=$(p_fit "● $P_MSG" "$P_COLS")
-    printf '\033[%d;1H\033[K%s%s\033[0m' "$((P_ROWS - 1))" "$P_S_MSG" "$p_fe_msg"
+    p_buf_add "$P_S_MSG$p_fe_msg"
   else
-    printf '\033[%d;1H\033[K' "$((P_ROWS - 1))"
+    p_buf_add ""
   fi
   p_fe_keys=$(p_fit " $1" "$P_COLS")
-  printf '\033[%d;1H\033[K%s%s\033[0m\033[?25h' "$P_ROWS" "$P_S_FOOT" "$p_fe_keys"
+  p_buf_add "$P_S_FOOT$p_fe_keys"
+  p_ff_left=$P_BUF
+  p_ff_i=0
+  while [ "$p_ff_i" -lt "$P_ROWS" ]; do
+    p_ff_i=$((p_ff_i + 1))
+    p_ff_line=${p_ff_left%%"$p_nl"*}
+    case $p_ff_left in
+      *"$p_nl"*) p_ff_left=${p_ff_left#*"$p_nl"} ;;
+      *) p_ff_left="" ;;
+    esac
+    p_ff_prev=$(printf '%s\n' "$P_PREV" | sed -n "${p_ff_i}p")
+    if [ "$P_REDRAW" -eq 1 ] || [ "$p_ff_line" != "$p_ff_prev" ]; then
+      printf '\033[%d;1H\033[K%s\033[0m' "$p_ff_i" "$p_ff_line"
+    fi
+  done
+  P_PREV=$P_BUF
+  P_REDRAW=0
+  printf '\033[%d;1H' "$P_ROWS"
 }
 
 p_line() { printf '%s\n' "$1" | sed -n "${2}p"; }
@@ -403,6 +438,8 @@ p_prompt_path() {
   p_pp_in=""
   IFS= read -r p_pp_in || p_pp_in=""
   stty -echo -icanon min 1 time 0 2>/dev/null || true
+  printf '\033[?25l'
+  P_REDRAW=1
   P_PATH_INPUT=$p_pp_in
 }
 
@@ -1198,6 +1235,12 @@ run_panel() {
   P_MSG=""
   P_QUIT=0
   PKEY=""
+  P_PREV=""
+  P_PREV_ROWS=""
+  P_PREV_COLS=""
+  P_BUF=""
+  P_BUF_N=0
+  P_REDRAW=1
   P_COLOR=0
   p_color_init
   PANEL_STTY=$(stty -g 2>/dev/null) || die 2 "无法保存终端状态"
