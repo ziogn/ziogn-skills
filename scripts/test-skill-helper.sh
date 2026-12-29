@@ -28,6 +28,25 @@ run_with_code() {
   fi
 }
 
+real_mv=$(command -v mv)
+
+have_pty=0
+if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>&1; then
+  have_pty=1
+fi
+
+panel_run() { # keys out home cwd script [env...]
+  p_keys=$1
+  p_out=$2
+  p_home=$3
+  p_cwd=$4
+  p_script=$5
+  shift 5
+  set +e
+  ( cd "$p_cwd" && printf '%b' "$p_keys" | env HOME="$p_home" "$@" script -qec "stty rows 24 cols 80; sh \"$p_script\" --panel" /dev/null ) > "$p_out" 2>&1
+  set -e
+}
+
 SRC="$TMP/skills"
 mkdir -p "$SRC/demo/scripts/__pycache__" "$SRC/broken" "$TMP/ws" "$TMP/global" "$TMP/share"
 
@@ -92,6 +111,43 @@ run_with_code 0 "重复召回替换旧备份" sh "$HELPER" demo --recall --globa
 if grep -q recalled "$SRC/demo/SKILL.md" 2>/dev/null; then ok "召回更新了目标"; else bad "召回更新了目标" "目标未更新"; fi
 if grep -q recalled "$SRC/demo-backup/SKILL.md" 2>/dev/null; then bad "旧备份被替换" "备份中出现了新内容"; else ok "旧备份被替换"; fi
 
+# CLI 召回在落位失败时恢复旧目标，并保留之前的旧备份
+RB="$TMP/rollback"
+mkdir -p "$RB/repo/demo" "$RB/repo/demo-backup" "$RB/global/demo" "$RB/bin"
+cat > "$RB/repo/demo/SKILL.md" <<'EOF'
+---
+name: demo
+description: old-target
+---
+# old-target
+EOF
+cat > "$RB/repo/demo-backup/SKILL.md" <<'EOF'
+---
+name: demo
+description: older-backup
+---
+# older-backup
+EOF
+cat > "$RB/global/demo/SKILL.md" <<'EOF'
+---
+name: demo
+description: new
+---
+# new
+EOF
+cat > "$RB/bin/mv" <<EOF
+#!/bin/sh
+case \$1 in */.skill-helper-staging-demo-*/demo) case \$2 in */demo) echo 'simulated mv failure' >&2; exit 1 ;; esac ;; esac
+exec "$real_mv" "\$@"
+EOF
+chmod +x "$RB/bin/mv"
+run_with_code 7 "召回落位失败时退出 7" env PATH="$RB/bin:$PATH" sh "$HELPER" demo --recall --global --global-dir "$RB/global" --skills-dir "$RB/repo"
+if grep -q 'old-target' "$RB/repo/demo/SKILL.md" && grep -q 'older-backup' "$RB/repo/demo-backup/SKILL.md" && ! find "$RB/repo" -maxdepth 1 -name '.skill-helper-*' | grep -q .; then
+  ok "召回失败时恢复旧目标并保留旧备份"
+else
+  bad "召回失败时恢复旧目标并保留旧备份" "目标或备份内容不对，或残留临时目录"
+fi
+
 run_with_code 0 "含排除文件的技能可以打包" sh "$HELPER" demo --zip --out "$TMP/share/demo.zip" --skills-dir "$SRC"
 if [ -s "$TMP/share/demo.zip" ]; then ok "zip 归档已生成且非空"; else bad "zip 归档已生成且非空" "文件缺失或为空"; fi
 if command -v unzip >/dev/null 2>&1; then
@@ -106,6 +162,112 @@ case $norm_out in
   *"$TMP/share/norm.zip"*) ok "输出路径已规范化" ;;
   *) bad "输出路径已规范化" "未找到 $TMP/share/norm.zip" ;;
 esac
+
+if [ "$have_pty" -eq 1 ]; then
+  # 面板召回：备份写到仓库外 .skill-backups，不写仓库内 .backup；成功后提示保留
+  PR="$TMP/panel-recall"
+  mkdir -p "$PR/repo/scripts" "$PR/repo/demo" "$PR/home/.claude/skills/demo"
+  cp "$HELPER" "$PR/repo/scripts/skill-helper.sh"
+  cat > "$PR/repo/demo/SKILL.md" <<'EOF'
+---
+name: demo
+description: repo
+---
+# repo
+EOF
+  cat > "$PR/home/.claude/skills/demo/SKILL.md" <<'EOF'
+---
+name: demo
+description: external
+---
+# external
+EOF
+  panel_run 'R\r\r\033\033q' "$PR/out" "$PR/home" "$PR" "$PR/repo/scripts/skill-helper.sh" LC_ALL=C
+  if grep -q 'description: external' "$PR/repo/demo/SKILL.md" && grep -q 'description: repo' "$PR/.skill-backups/demo/SKILL.md" && [ ! -e "$PR/repo/.backup" ]; then
+    ok "面板召回备份到仓库外 .skill-backups，不写 .backup"
+  else
+    bad "面板召回备份到仓库外 .skill-backups，不写 .backup" "目标、备份或 .backup 状态不对"
+  fi
+  if grep -aq '已覆盖' "$PR/out"; then ok "面板召回成功提示保留"; else bad "面板召回成功提示保留" "输出中没有已覆盖提示"; fi
+
+  # 面板导入校验失败：不落位、留在面板并显示校验错误
+  PV="$TMP/panel-validate"
+  mkdir -p "$PV/repo/scripts" "$PV/repo/other" "$PV/ext/badskill" "$PV/home/.claude"
+  cp "$HELPER" "$PV/repo/scripts/skill-helper.sh"
+  cat > "$PV/repo/other/SKILL.md" <<'EOF'
+---
+name: other
+description: repo
+---
+# repo
+EOF
+  cat > "$PV/ext/badskill/SKILL.md" <<'EOF'
+---
+name: mismatch
+description: bad
+---
+# bad
+EOF
+  panel_run 'I\rq' "$PV/out" "$PV/home" "$PV/ext" "$PV/repo/scripts/skill-helper.sh"
+  if [ ! -e "$PV/repo/badskill" ] && grep -aq '校验失败' "$PV/out"; then
+    ok "面板导入校验失败时拒绝落位并提示"
+  else
+    bad "面板导入校验失败时拒绝落位并提示" "目标被创建或没有校验失败提示"
+  fi
+
+  # 面板列表过滤不合规目录名与 -backup 备份
+  PN="$TMP/panel-names"
+  mkdir -p "$PN/repo/scripts" "$PN/repo/good" "$PN/repo/Bad_Name" "$PN/repo/bad--name" "$PN/repo/good-backup" "$PN/home/.claude"
+  cp "$HELPER" "$PN/repo/scripts/skill-helper.sh"
+  for n in good Bad_Name bad--name good-backup; do
+    cat > "$PN/repo/$n/SKILL.md" <<EOF
+---
+name: $n
+description: d
+---
+# x
+EOF
+  done
+  panel_run 'q' "$PN/out" "$PN/home" "$PN" "$PN/repo/scripts/skill-helper.sh"
+  if grep -aq 'good' "$PN/out" && ! grep -aq 'Bad_Name' "$PN/out" && ! grep -aq 'bad--name' "$PN/out" && ! grep -aq 'good-backup' "$PN/out"; then
+    ok "面板隐藏不合规目录名和备份目录"
+  else
+    bad "面板隐藏不合规目录名和备份目录" "列表过滤结果不对"
+  fi
+
+  # 面板覆盖失败时恢复旧目标并清理临时目录
+  PI="$TMP/panel-install-rollback"
+  mkdir -p "$PI/repo/scripts" "$PI/repo/demo" "$PI/home/.claude/skills/demo" "$PI/bin"
+  cp "$HELPER" "$PI/repo/scripts/skill-helper.sh"
+  cat > "$PI/repo/demo/SKILL.md" <<'EOF'
+---
+name: demo
+description: repo
+---
+# repo
+EOF
+  cat > "$PI/home/.claude/skills/demo/SKILL.md" <<'EOF'
+---
+name: demo
+description: old
+---
+# old
+EOF
+  cat > "$PI/bin/mv" <<EOF
+#!/bin/sh
+case \$1 in */.skill-helper-panel-staging-demo-*/demo) case \$2 in */skills/demo) echo 'simulated panel mv failure' >&2; exit 1 ;; esac ;; esac
+exec "$real_mv" "\$@"
+EOF
+  chmod +x "$PI/bin/mv"
+  panel_run ' \r \rA\r\033\033q' "$PI/out" "$PI/home" "$PI" "$PI/repo/scripts/skill-helper.sh" LC_ALL=C.UTF-8 PATH="$PI/bin:$PATH"
+  if grep -q 'description: old' "$PI/home/.claude/skills/demo/SKILL.md" && ! find "$PI/home/.claude/skills" -maxdepth 1 -name '.skill-helper-*' | grep -q . && grep -aq '落位失败' "$PI/out"; then
+    ok "面板覆盖失败时恢复旧目标"
+  else
+    bad "面板覆盖失败时恢复旧目标" "旧目标未恢复、有残留或没有失败提示"
+  fi
+else
+  printf 'skip - 未找到可用的 script 命令，跳过面板交互测试\n'
+fi
 
 printf '\n%d 通过, %d 失败\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

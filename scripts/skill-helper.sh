@@ -39,6 +39,13 @@ rollback() {
   if [ -n "$backup" ] && exists "$backup" && ! exists "$target"; then
     if mv "$backup" "$target"; then
       err "已回滚: 旧目录已恢复到 $target"
+      if [ -n "$old_backup_tmp" ] && exists "$old_backup_tmp" && ! exists "$backup"; then
+        if mv "$old_backup_tmp" "$backup"; then
+          old_backup_tmp=""
+        else
+          err "警告: 旧备份未能恢复原位，仍在: $old_backup_tmp"
+        fi
+      fi
     else
       err "回滚失败，旧目录仍在: $backup"
     fi
@@ -52,9 +59,6 @@ cleanup() {
     PANEL_ACTIVE=0
   fi
   rollback
-  if [ -n "$old_backup_tmp" ] && exists "$old_backup_tmp"; then
-    rm -R "$old_backup_tmp" 2>/dev/null || true
-  fi
   if [ -n "$stage" ] && [ -d "$stage" ]; then
     rm -R "$stage" 2>/dev/null || true
   fi
@@ -182,33 +186,178 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+# ---- 校验与复制校验（面板与 CLI 共用） ----
+validate_skill() {
+  v_dir=$1
+  v_name=$2
+  VALIDATE_MSG=""
+  VALIDATE_DETAIL=""
+  v_md="$v_dir/SKILL.md"
+  if [ ! -f "$v_md" ]; then
+    VALIDATE_MSG="技能目录缺少 SKILL.md: $v_dir"
+    return 1
+  fi
+  v_fm=$(awk '
+  BEGIN { open = 0; finished = 0; name_found = 0; name_val = "" }
+  NR == 1 {
+    sub(/\r$/, "")
+    if ($0 !~ /^---[[:space:]]*$/) { print "NOFM"; finished = 1; exit }
+    open = 1
+    next
+  }
+  {
+    sub(/\r$/, "")
+    if (!open) exit
+    if ($0 ~ /^---[[:space:]]*$/) {
+      finished = 1
+      if (name_found) print "NAME=" name_val
+      else print "NONAME"
+      exit
+    }
+    if (!name_found) {
+      key = $0
+      sub(/:.*/, "", key)
+      if (key == "name") {
+        name_val = $0
+        sub(/^name:[[:space:]]*/, "", name_val)
+        name_found = 1
+      }
+    }
+  }
+  END {
+    if (!finished && open) print "NOEND"
+    if (!finished && !open) print "NOFM"
+  }
+' "$v_md")
+  case $v_fm in
+    NAME=*) v_fm_name=${v_fm#NAME=} ;;
+    NOFM) VALIDATE_MSG="$v_dir/SKILL.md 第一行不是 YAML frontmatter 起始 '---'"; return 1 ;;
+    NOEND) VALIDATE_MSG="$v_dir/SKILL.md 的 frontmatter 缺少结束 '---'"; return 1 ;;
+    *) VALIDATE_MSG="$v_dir/SKILL.md 的 frontmatter 缺少 name 字段"; return 1 ;;
+  esac
+  v_fm_name=$(printf '%s' "$v_fm_name" | sed -e 's/\r$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  case $v_fm_name in
+    \"*) v_fm_name=${v_fm_name#\"}; v_fm_name=${v_fm_name%\"} ;;
+    \'*) v_fm_name=${v_fm_name#\'}; v_fm_name=${v_fm_name%\'} ;;
+    *) v_fm_name=$(printf '%s' "$v_fm_name" | sed -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//') ;;
+  esac
+  if [ -z "$v_fm_name" ]; then
+    VALIDATE_MSG="$v_dir/SKILL.md 的 name 为空"
+    return 1
+  fi
+  if [ "$v_fm_name" != "$v_name" ]; then
+    VALIDATE_MSG="frontmatter name ($v_fm_name) 与目录名 ($v_name) 不一致: $v_dir"
+    return 1
+  fi
+  if ! printf '%s' "$v_fm_name" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'; then
+    VALIDATE_MSG="frontmatter name 不合规: $v_fm_name"
+    return 1
+  fi
+  case $v_fm_name in
+    *-backup) VALIDATE_MSG="frontmatter name 不能以 -backup 结尾（该后缀保留给召回备份）: $v_fm_name"; return 1 ;;
+  esac
+  if [ "${#v_fm_name}" -gt 64 ]; then
+    VALIDATE_MSG="frontmatter name 超过 64 字符: $v_fm_name"
+    return 1
+  fi
+
+  if command -v skills-ref >/dev/null 2>&1; then
+    if v_ref_out=$(skills-ref validate "$v_dir" 2>&1); then
+      validator="skills-ref 校验通过"
+    else
+      VALIDATE_MSG="skills-ref validate 未通过: $v_dir"
+      VALIDATE_DETAIL=$v_ref_out
+      return 1
+    fi
+  else
+    validator="skills-ref 缺失（未确认官方合规，仅本地校验）"
+  fi
+  return 0
+}
+
+validate_or_die() {
+  if validate_skill "$1" "$2"; then return 0; fi
+  if [ -n "${VALIDATE_DETAIL:-}" ]; then err "$VALIDATE_DETAIL"; fi
+  die 4 "$VALIDATE_MSG"
+}
+
+p_validate_fail_msg() {
+  P_VMSG="校验失败: $VALIDATE_MSG"
+  if [ -n "${VALIDATE_DETAIL:-}" ]; then
+    P_VMSG="$P_VMSG（$(printf '%s' "$VALIDATE_DETAIL" | tr '\n' ' ')）"
+  fi
+}
+
+verify_copy() {
+  vc_src=$1
+  vc_dst=$2
+  VERIFY_MSG=""
+  vc_src_files=$(find "$vc_src" -type f | wc -l | tr -d ' ')
+  vc_dst_files=$(find "$vc_dst" -type f | wc -l | tr -d ' ')
+  vc_src_exec=$(find "$vc_src" -type f -perm -u+x | wc -l | tr -d ' ')
+  vc_dst_exec=$(find "$vc_dst" -type f -perm -u+x | wc -l | tr -d ' ')
+  if [ "$vc_src_files" != "$vc_dst_files" ] || [ "$vc_src_exec" != "$vc_dst_exec" ] || [ ! -f "$vc_dst/SKILL.md" ]; then
+    VERIFY_MSG="复制校验失败（文件 $vc_dst_files/$vc_src_files，可执行 $vc_dst_exec/$vc_src_exec）"
+    return 1
+  fi
+  if ! diff -r "$vc_src" "$vc_dst" >/dev/null 2>&1; then
+    VERIFY_MSG="复制内容校验失败: $vc_src → $vc_dst"
+    return 1
+  fi
+  return 0
+}
+
 # ---- 终端面板（--panel） ----
 p_nl='
 '
-P_APPS_RAW='claude code|/home/ziogn/.claude
-deepseek harness|/home/ziogn/.dsh
-workbuddy|/home/ziogn/.workbuddy
-codex|/home/ziogn/.codex
-gemini|/home/ziogn/.gemini
-grok|/home/ziogn/.grok
-openCode|/home/ziogn/.config/opencode
-openClaw|/home/ziogn/.openclaw
-hermes|/home/ziogn/.hermes
-pi|/home/ziogn/.pi/agent
-minimax code|/home/ziogn/.minimax
-kimi code|/home/ziogn/.kimi-code
-oh my pi|/home/ziogn/.omp/agent
-copilot|/home/ziogn/.copilot
-codebuddy|/home/ziogn/.codebuddy
-zcode|/home/ziogn/.zcode
-qoder-cn|/home/ziogn/.qoder-cn
-share-agent|/home/ziogn/.agents'
+P_APPS_RAW='claude code|~/.claude
+deepseek harness|~/.dsh
+workbuddy|~/.workbuddy
+codex|~/.codex
+gemini|~/.gemini
+grok|~/.grok
+openCode|~/.config/opencode
+openClaw|~/.openclaw
+hermes|~/.hermes
+pi|~/.pi/agent
+minimax code|~/.minimax
+kimi code|~/.kimi-code
+oh my pi|~/.omp/agent
+copilot|~/.copilot
+codebuddy|~/.codebuddy
+zcode|~/.zcode
+qoder-cn|~/.qoder-cn
+share-agent|~/.agents'
+
+p_skill_name_ok() {
+  case $1 in
+    ''|-*|*-|*--*|*-backup|*[!a-z0-9-]*) return 1 ;;
+  esac
+  return 0
+}
 
 p_repo_has_direct_skill() {
   for p_rh_d in "$REPO_ROOT"/*/; do
     [ -f "${p_rh_d}SKILL.md" ] && return 0
   done
   return 1
+}
+
+p_locale_try() {
+  [ "$(printf '技能名\n' | LC_ALL="$1" awk '{print length($0)}' 2>/dev/null)" = 3 ]
+}
+
+p_locale_init() {
+  p_li_cur=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
+  if [ -n "$p_li_cur" ] && p_locale_try "$p_li_cur"; then return 0; fi
+  for p_li_c in C.UTF-8 en_US.UTF-8 zh_CN.UTF-8; do
+    if p_locale_try "$p_li_c"; then
+      LC_ALL=$p_li_c
+      export LC_ALL
+      return 0
+    fi
+  done
+  return 0
 }
 
 p_color_init() {
@@ -235,85 +384,74 @@ p_color_init() {
   fi
 }
 
+P_AWK_CW='function cw(c) { return (c ~ /[　-鿿＀-￯]/) ? 2 : 1 }'
+P_AWK_FIT='function sw(s, i, w) { w = 0; for (i = 1; i <= length(s); i++) w += cw(substr(s, i, 1)); return w }
+function clip(s, max,   out, cur, i, c, w, trunc, last) {
+  out = ""; cur = 0; trunc = 0
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1); w = cw(c)
+    if (cur + w > max) { trunc = 1; break }
+    out = out c; cur += w
+  }
+  if (trunc && max >= 1) {
+    while (cur > max - 1 && length(out) > 0) {
+      last = substr(out, length(out), 1)
+      cur -= cw(last)
+      out = substr(out, 1, length(out) - 1)
+    }
+    out = out "…"; cur += 1
+  }
+  return out
+}
+function fit(s, max,   out, w) {
+  out = clip(s, max)
+  w = sw(out)
+  while (w < max) { out = out " "; w += 1 }
+  return out
+}'
+
 p_fit() {
   p_ft_s=$1
   p_ft_w=$2
   case $p_ft_w in ''|*[!0-9]*) p_ft_w=80 ;; esac
-  printf '%s\n' "$p_ft_s" | awk -v max="$p_ft_w" '
-    function cw(c) { return (c ~ /[　-鿿＀-￯]/) ? 2 : 1 }
-    {
-      s = $0; out = ""; cur = 0; trunc = 0
-      for (i = 1; i <= length(s); i++) {
-        c = substr(s, i, 1); w = cw(c)
-        if (cur + w > max) { trunc = 1; break }
-        out = out c; cur += w
-      }
-      if (trunc && max >= 1) {
-        while (cur > max - 1 && length(out) > 0) {
-          last = substr(out, length(out), 1)
-          cur -= cw(last)
-          out = substr(out, 1, length(out) - 1)
-        }
-        out = out "…"; cur += 1
-      }
-      while (cur < max) { out = out " "; cur += 1 }
-      print out
-    }'
+  printf '%s\n' "$p_ft_s" | awk -v max="$p_ft_w" "$P_AWK_CW$p_nl$P_AWK_FIT$p_nl"'{ print fit($0, max) }'
 }
 
 p_title_bar() {
-  printf '%s\n' "$1" | awk -v cols="$P_COLS" '
-    function cw(c) { return (c ~ /[　-鿿＀-￯]/) ? 2 : 1 }
-    function clip(s, max,   out, cur, i, c, w, trunc, last) {
-      out = ""; cur = 0; trunc = 0
-      for (i = 1; i <= length(s); i++) {
-        c = substr(s, i, 1); w = cw(c)
-        if (cur + w > max) { trunc = 1; break }
-        out = out c; cur += w
-      }
-      if (trunc && max >= 1) {
-        while (cur > max - 1 && length(out) > 0) {
-          last = substr(out, length(out), 1)
-          cur -= cw(last)
-          out = substr(out, 1, length(out) - 1)
-        }
-        out = out "…"
-      }
-      return out
-    }
-    {
-      t = clip($0, cols - 4); tw = 0
-      for (i = 1; i <= length(t); i++) tw += cw(substr(t, i, 1))
-      fill = cols - 3 - tw; if (fill < 0) fill = 0
-      line = "❯ " t " "
-      for (i = 0; i < fill; i++) line = line "─"
-      print line
-    }'
+  printf '%s\n' "$1" | awk -v cols="$P_COLS" "$P_AWK_CW$p_nl$P_AWK_FIT$p_nl"'{
+    t = clip($0, cols - 4); tw = sw(t)
+    fill = cols - 3 - tw; if (fill < 0) fill = 0
+    line = "❯ " t " "
+    for (i = 0; i < fill; i++) line = line "─"
+    print line
+  }'
 }
 
-p_row() {
-  p_rw=$(p_fit "  $1" "$P_COLS")
-  p_buf_add "$p_rw"
+p_pend_add() {
+  P_PEND="${P_PEND}$1$2$p_nl"
+  P_PEND_N=$((P_PEND_N + 1))
 }
 
-p_row_sel() {
-  p_rw=$(p_fit "▸ $1" "$P_COLS")
-  p_buf_add "$P_S_SEL$p_rw"
-}
+p_row() { p_pend_add . "  $1"; }
+p_row_sel() { p_pend_add s "▸ $1"; }
+p_row_ok() { p_pend_add o "  $1"; }
+p_row_dim() { p_pend_add d "  $1"; }
+p_row_empty() { p_pend_add d "  $1"; }
 
-p_row_ok() {
-  p_rw=$(p_fit "  $1" "$P_COLS")
-  p_buf_add "$P_S_OK$p_rw"
-}
-
-p_row_dim() {
-  p_rw=$(p_fit "  $1" "$P_COLS")
-  p_buf_add "$P_S_DIM$p_rw"
-}
-
-p_row_empty() {
-  p_rw=$(p_fit "  $1" "$P_COLS")
-  p_buf_add "$P_S_DIM$p_rw"
+p_pend_flush() {
+  [ "$P_PEND_N" -gt 0 ] || return 0
+  p_pf_out=$(printf '%s' "$P_PEND" | awk -v cols="$P_COLS" -v s1="$P_S_SEL" -v s2="$P_S_OK" -v s3="$P_S_DIM" "$P_AWK_CW$p_nl$P_AWK_FIT$p_nl"'{
+    code = substr($0, 1, 1)
+    out = fit(substr($0, 2), cols)
+    if (code == "s") out = s1 out
+    else if (code == "o") out = s2 out
+    else if (code == "d") out = s3 out
+    print out
+  }')
+  P_BUF="${P_BUF}${p_pf_out}${p_nl}"
+  P_BUF_N=$((P_BUF_N + P_PEND_N))
+  P_PEND=""
+  P_PEND_N=0
 }
 
 p_buf_add() {
@@ -348,11 +486,14 @@ p_frame_begin() {
   printf '\033[?25l'
   P_BUF=""
   P_BUF_N=0
+  P_PEND=""
+  P_PEND_N=0
   p_fb_title=$(p_title_bar "$1")
   p_buf_add "$P_S_TITLE$p_fb_title"
 }
 
 p_frame_end() {
+  p_pend_flush
   while [ "$P_BUF_N" -lt "$((P_ROWS - 2))" ]; do
     p_buf_add ""
   done
@@ -364,28 +505,51 @@ p_frame_end() {
   fi
   p_fe_keys=$(p_fit " $1" "$P_COLS")
   p_buf_add "$P_S_FOOT$p_fe_keys"
-  p_ff_left=$P_BUF
-  p_ff_i=0
-  while [ "$p_ff_i" -lt "$P_ROWS" ]; do
-    p_ff_i=$((p_ff_i + 1))
-    p_ff_line=${p_ff_left%%"$p_nl"*}
-    case $p_ff_left in
-      *"$p_nl"*) p_ff_left=${p_ff_left#*"$p_nl"} ;;
-      *) p_ff_left="" ;;
-    esac
-    p_ff_prev=$(printf '%s\n' "$P_PREV" | sed -n "${p_ff_i}p")
-    if [ "$P_REDRAW" -eq 1 ] || [ "$p_ff_line" != "$p_ff_prev" ]; then
-      printf '\033[%d;1H\033[K%s\033[0m' "$p_ff_i" "$p_ff_line"
-    fi
-  done
+  if [ "$P_REDRAW" -eq 1 ]; then p_fe_redraw=1; else p_fe_redraw=0; fi
+  { printf '%s' "$P_PREV"; printf '\037\037\037\n'; printf '%s' "$P_BUF"; } | awk -v rows="$P_ROWS" -v redraw="$p_fe_redraw" '
+    BEGIN { phase = 0; pn = 0; i = 0 }
+    $0 == "\037\037\037" { phase = 1; next }
+    {
+      if (phase == 0) { prev[++pn] = $0 }
+      else {
+        i++
+        if (i <= rows && (redraw || $0 != prev[i])) printf "\033[%d;1H\033[K%s\033[0m", i, $0
+      }
+    }'
   P_PREV=$P_BUF
   P_REDRAW=0
   printf '\033[%d;1H' "$P_ROWS"
 }
 
-p_line() { printf '%s\n' "$1" | sed -n "${2}p"; }
+p_line() {
+  p_ln_rest=$1
+  p_ln_n=$2
+  while [ "$p_ln_n" -gt 1 ]; do
+    case $p_ln_rest in
+      *"$p_nl"*) p_ln_rest=${p_ln_rest#*"$p_nl"} ;;
+      *) p_ln_rest=""; break ;;
+    esac
+    p_ln_n=$((p_ln_n - 1))
+  done
+  case $p_ln_rest in
+    *"$p_nl"*) p_ln_rest=${p_ln_rest%%"$p_nl"*} ;;
+  esac
+  P_LINE=$p_ln_rest
+}
 
-p_count_lines() { printf '%s\n' "$1" | grep -c . || true; }
+p_count_lines() {
+  p_cl_n=0
+  p_cl_rest=$1
+  while [ -n "$p_cl_rest" ]; do
+    p_cl_line=${p_cl_rest%%"$p_nl"*}
+    [ -n "$p_cl_line" ] && p_cl_n=$((p_cl_n + 1))
+    case $p_cl_rest in
+      *"$p_nl"*) p_cl_rest=${p_cl_rest#*"$p_nl"} ;;
+      *) break ;;
+    esac
+  done
+  P_COUNT=$p_cl_n
+}
 
 p_window() {
   p_w_cnt=$1
@@ -449,7 +613,7 @@ p_list_skill_dirs() {
     [ -f "${p_ls_d}SKILL.md" ] || continue
     p_ls_n=${p_ls_d%/}
     p_ls_n=${p_ls_n##*/}
-    case $p_ls_n in *-backup) continue ;; esac
+    p_skill_name_ok "$p_ls_n" || continue
     printf '%s\n' "$p_ls_n"
   done | sort
 }
@@ -464,6 +628,7 @@ p_list_dirs() {
 }
 
 p_apps_build() {
+  [ "${P_APPS_READY:-0}" -eq 1 ] && return 0
   p_ab_inst=""
   p_ab_uninst=""
   p_ab_rest="${P_APPS_RAW}${p_nl}"
@@ -471,6 +636,13 @@ p_apps_build() {
     p_ab_line=${p_ab_rest%%"$p_nl"*}
     p_ab_rest=${p_ab_rest#*"$p_nl"}
     p_ab_path=${p_ab_line#*|}
+    if [ -n "${HOME:-}" ]; then
+      case $p_ab_path in
+        '~') p_ab_path=$HOME ;;
+        '~/'*) p_ab_path="$HOME/${p_ab_path#\~/}" ;;
+      esac
+    fi
+    p_ab_line="${p_ab_line%%|*}|$p_ab_path"
     if [ -d "$p_ab_path" ]; then
       p_ab_inst="${p_ab_inst}${p_ab_line}${p_nl}"
     else
@@ -478,18 +650,41 @@ p_apps_build() {
     fi
   done
   P_APPS_LIST="${p_ab_inst}${p_ab_uninst}"
+  P_APPS_READY=1
 }
 
 p_skill_mark() {
   if ! exists "$P_SKILLS/$1"; then
-    printf 'new'
-    return
+    P_SKILL_MARK=new
+    return 0
   fi
   if diff -r "$2" "$P_SKILLS/$1" >/dev/null 2>&1; then
-    printf ''
+    P_SKILL_MARK=''
   else
-    printf 'modify'
+    P_SKILL_MARK=modify
   fi
+}
+
+p_mark_get() {
+  p_mg_rest=$P_MARK_CACHE
+  while [ -n "$p_mg_rest" ]; do
+    p_mg_line=${p_mg_rest%%"$p_nl"*}
+    case $p_mg_rest in
+      *"$p_nl"*) p_mg_rest=${p_mg_rest#*"$p_nl"} ;;
+      *) p_mg_rest="" ;;
+    esac
+    case $p_mg_line in
+      "$1|"*) P_MARK=${p_mg_line#"$1|"}; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+p_mark_ensure() {
+  if p_mark_get "$1"; then return 0; fi
+  p_skill_mark "$1" "$2"
+  P_MARK=$P_SKILL_MARK
+  P_MARK_CACHE="${P_MARK_CACHE:+$P_MARK_CACHE$p_nl}$1|$P_MARK"
 }
 
 p_skill_kind() {
@@ -513,6 +708,35 @@ p_link_in_repo() {
   return 1
 }
 
+p_panel_stage_copy() {
+  p_ps_src=$1
+  p_ps_stage=$2
+  p_ps_name=$3
+  if [ "${4:-0}" != 1 ]; then
+    if ! validate_skill "$p_ps_src" "$p_ps_name"; then
+      p_validate_fail_msg
+      P_MSG=$P_VMSG
+      return 1
+    fi
+  fi
+  rm -R "$p_ps_stage" 2>/dev/null || true
+  if ! mkdir -p "$p_ps_stage" 2>/dev/null; then
+    P_MSG="无法创建暂存目录: $p_ps_stage"
+    return 1
+  fi
+  if ! cp -R -p "$p_ps_src" "$p_ps_stage/$p_ps_name"; then
+    rm -R "$p_ps_stage" 2>/dev/null || true
+    P_MSG="复制失败: $p_ps_src"
+    return 1
+  fi
+  if ! verify_copy "$p_ps_src" "$p_ps_stage/$p_ps_name"; then
+    rm -R "$p_ps_stage" 2>/dev/null || true
+    P_MSG="复制校验失败: $p_ps_src（$VERIFY_MSG）"
+    return 1
+  fi
+  return 0
+}
+
 p_import_new() {
   p_in_src=$1
   p_in_name=$2
@@ -526,14 +750,7 @@ p_import_new() {
     return 0
   fi
   p_in_stage="$P_SKILLS/.skill-helper-panel-staging-$p_in_name-$$"
-  rm -R "$p_in_stage" 2>/dev/null || true
-  if ! mkdir -p "$p_in_stage"; then
-    P_MSG="无法创建暂存目录: $p_in_stage"
-    return 0
-  fi
-  if ! cp -R -p "$p_in_src" "$p_in_stage/$p_in_name"; then
-    rm -R "$p_in_stage" 2>/dev/null || true
-    P_MSG="复制失败: $p_in_src"
+  if ! p_panel_stage_copy "$p_in_src" "$p_in_stage" "$p_in_name"; then
     return 0
   fi
   if ! mv "$p_in_stage/$p_in_name" "$p_in_dst"; then
@@ -550,38 +767,52 @@ p_import_modify() {
   p_im_name=$2
   p_im_dst="$P_SKILLS/$p_im_name"
   p_im_bak="$P_BACKUP_DIR/$p_im_name"
+  if [ ! -d "$P_SKILLS" ]; then
+    P_MSG="技能目录不存在: $P_SKILLS"
+    return 0
+  fi
   if ! mkdir -p "$P_BACKUP_DIR" 2>/dev/null; then
     P_MSG="无法创建备份目录: $P_BACKUP_DIR"
     return 0
   fi
   p_im_stage="$P_SKILLS/.skill-helper-panel-staging-$p_im_name-$$"
-  rm -R "$p_im_stage" 2>/dev/null || true
-  if ! mkdir -p "$p_im_stage"; then
-    P_MSG="无法创建暂存目录: $p_im_stage"
+  if ! p_panel_stage_copy "$p_im_src" "$p_im_stage" "$p_im_name"; then
     return 0
   fi
-  if ! cp -R -p "$p_im_src" "$p_im_stage/$p_im_name"; then
-    rm -R "$p_im_stage" 2>/dev/null || true
-    P_MSG="复制失败: $p_im_src"
-    return 0
-  fi
-  if exists "$p_im_bak" && ! rm -R "$p_im_bak"; then
-    rm -R "$p_im_stage" 2>/dev/null || true
-    P_MSG="无法替换旧备份: $p_im_bak"
-    return 0
+  p_im_oldbak=""
+  if exists "$p_im_bak"; then
+    p_im_oldbak="$P_BACKUP_DIR/.skill-helper-panel-oldbackup-$p_im_name-$$"
+    rm -R "$p_im_oldbak" 2>/dev/null || true
+    if ! mv "$p_im_bak" "$p_im_oldbak"; then
+      rm -R "$p_im_stage" 2>/dev/null || true
+      P_MSG="无法替换旧备份: $p_im_bak"
+      return 0
+    fi
   fi
   if ! mv "$p_im_dst" "$p_im_bak"; then
+    if [ -n "$p_im_oldbak" ] && exists "$p_im_oldbak"; then
+      mv "$p_im_oldbak" "$p_im_bak" 2>/dev/null || true
+    fi
     rm -R "$p_im_stage" 2>/dev/null || true
     P_MSG="备份失败，目标未改动: $p_im_dst"
     return 0
   fi
   if ! mv "$p_im_stage/$p_im_name" "$p_im_dst"; then
-    mv "$p_im_bak" "$p_im_dst" 2>/dev/null || true
-    rm -R "$p_im_stage" 2>/dev/null || true
-    P_MSG="落位失败，已恢复原目录: $p_im_dst"
+    if mv "$p_im_bak" "$p_im_dst" 2>/dev/null; then
+      if [ -n "$p_im_oldbak" ] && exists "$p_im_oldbak" && ! exists "$p_im_bak"; then
+        mv "$p_im_oldbak" "$p_im_bak" 2>/dev/null || true
+      fi
+      rm -R "$p_im_stage" 2>/dev/null || true
+      P_MSG="落位失败，已恢复原目录: $p_im_dst"
+    else
+      P_MSG="落位失败，恢复原目录也失败；原目录仍在 $p_im_bak，新副本在 $p_im_stage/$p_im_name"
+    fi
     return 0
   fi
   rmdir "$p_im_stage" 2>/dev/null || true
+  if [ -n "$p_im_oldbak" ] && exists "$p_im_oldbak"; then
+    rm -R "$p_im_oldbak" 2>/dev/null || err "警告: 旧备份残留: $p_im_oldbak"
+  fi
   P_MSG="已覆盖: $p_im_name（旧目录备份到 $p_im_bak）"
 }
 
@@ -643,7 +874,9 @@ p_clear_trash() {
     P_MSG="回收站为空"
     return 0
   fi
-  p_ct_cnt=$(p_list_dirs "$P_TRASH" | grep -c . || true)
+  p_ct_list=$(p_list_dirs "$P_TRASH")
+  p_count_lines "$p_ct_list"
+  p_ct_cnt=$P_COUNT
   if [ "$p_ct_cnt" -eq 0 ]; then
     P_MSG="回收站为空"
     return 0
@@ -661,7 +894,8 @@ p_view_files() {
   p_vf_cur=0
   while [ "$P_QUIT" -eq 0 ]; do
     p_vf_list=$(p_list_dirs "$p_vf_dir")
-    p_vf_cnt=$(p_count_lines "$p_vf_list")
+    p_count_lines "$p_vf_list"
+    p_vf_cnt=$P_COUNT
     if [ "$p_vf_cnt" -eq 0 ]; then
       p_vf_cur=0
     elif [ "$p_vf_cur" -ge "$p_vf_cnt" ]; then
@@ -676,7 +910,8 @@ p_view_files() {
       p_vf_stop=$((P_WSTART + P_AVAIL))
       [ "$p_vf_stop" -gt "$p_vf_cnt" ] && p_vf_stop=$p_vf_cnt
       while [ "$p_vf_i" -lt "$p_vf_stop" ]; do
-        p_vf_nm=$(p_line "$p_vf_list" "$((p_vf_i + 1))")
+        p_line "$p_vf_list" "$((p_vf_i + 1))"
+        p_vf_nm=$P_LINE
         if [ "$p_vf_i" -eq "$p_vf_cur" ]; then
           p_row_sel "$p_vf_nm/"
         else
@@ -692,7 +927,8 @@ p_view_files() {
       DOWN) P_MSG=""; [ "$p_vf_cur" -lt $((p_vf_cnt - 1)) ] && p_vf_cur=$((p_vf_cur + 1)) ;;
       ENTER)
         if [ "$p_vf_cnt" -gt 0 ]; then
-          p_vf_nm=$(p_line "$p_vf_list" "$((p_vf_cur + 1))")
+          p_line "$p_vf_list" "$((p_vf_cur + 1))"
+          p_vf_nm=$P_LINE
           p_vf_full="$p_vf_dir/$p_vf_nm"
           if [ -f "$p_vf_full/SKILL.md" ]; then
             P_MSG=""
@@ -746,7 +982,8 @@ p_view_trash() {
   p_vt_cur=0
   while [ "$P_QUIT" -eq 0 ]; do
     p_vt_list=$(p_list_dirs "$P_TRASH")
-    p_vt_cnt=$(p_count_lines "$p_vt_list")
+    p_count_lines "$p_vt_list"
+    p_vt_cnt=$P_COUNT
     if [ "$p_vt_cnt" -eq 0 ]; then
       p_vt_cur=0
     elif [ "$p_vt_cur" -ge "$p_vt_cnt" ]; then
@@ -761,7 +998,8 @@ p_view_trash() {
       p_vt_stop=$((P_WSTART + P_AVAIL))
       [ "$p_vt_stop" -gt "$p_vt_cnt" ] && p_vt_stop=$p_vt_cnt
       while [ "$p_vt_i" -lt "$p_vt_stop" ]; do
-        p_vt_nm=$(p_line "$p_vt_list" "$((p_vt_i + 1))")
+        p_line "$p_vt_list" "$((p_vt_i + 1))"
+        p_vt_nm=$P_LINE
         if [ "$p_vt_i" -eq "$p_vt_cur" ]; then
           p_row_sel "$p_vt_nm"
         else
@@ -777,12 +1015,14 @@ p_view_trash() {
       DOWN) P_MSG=""; [ "$p_vt_cur" -lt $((p_vt_cnt - 1)) ] && p_vt_cur=$((p_vt_cur + 1)) ;;
       ENTER)
         if [ "$p_vt_cnt" -gt 0 ]; then
-          p_vt_nm=$(p_line "$p_vt_list" "$((p_vt_cur + 1))")
+          p_line "$p_vt_list" "$((p_vt_cur + 1))"
+          p_vt_nm=$P_LINE
           p_restore_one "$p_vt_nm"
         fi ;;
       D)
         if [ "$p_vt_cnt" -gt 0 ]; then
-          p_vt_nm=$(p_line "$p_vt_list" "$((p_vt_cur + 1))")
+          p_line "$p_vt_list" "$((p_vt_cur + 1))"
+          p_vt_nm=$P_LINE
           p_delete_trash_one "$p_vt_nm"
         else
           P_MSG="回收站为空"
@@ -799,9 +1039,11 @@ p_view_agent_skills() {
   p_vs_app_path=$2
   p_vs_dir="$p_vs_app_path/skills"
   p_vs_cur=0
+  P_MARK_CACHE=""
   while [ "$P_QUIT" -eq 0 ]; do
     p_vs_list=$(p_list_skill_dirs "$p_vs_dir")
-    p_vs_cnt=$(p_count_lines "$p_vs_list")
+    p_count_lines "$p_vs_list"
+    p_vs_cnt=$P_COUNT
     if [ "$p_vs_cnt" -eq 0 ]; then
       p_vs_cur=0
     elif [ "$p_vs_cur" -ge "$p_vs_cnt" ]; then
@@ -816,8 +1058,10 @@ p_view_agent_skills() {
       p_vs_stop=$((P_WSTART + P_AVAIL))
       [ "$p_vs_stop" -gt "$p_vs_cnt" ] && p_vs_stop=$p_vs_cnt
       while [ "$p_vs_i" -lt "$p_vs_stop" ]; do
-        p_vs_nm=$(p_line "$p_vs_list" "$((p_vs_i + 1))")
-        p_vs_mark=$(p_skill_mark "$p_vs_nm" "$p_vs_dir/$p_vs_nm")
+        p_line "$p_vs_list" "$((p_vs_i + 1))"
+        p_vs_nm=$P_LINE
+        p_mark_ensure "$p_vs_nm" "$p_vs_dir/$p_vs_nm"
+        p_vs_mark=$P_MARK
         p_vs_kind=$(p_skill_kind "$p_vs_dir/$p_vs_nm")
         if [ -n "$p_vs_mark" ]; then
           p_vs_show="$p_vs_nm  [$p_vs_mark] [$p_vs_kind]"
@@ -841,7 +1085,8 @@ p_view_agent_skills() {
       DOWN) P_MSG=""; [ "$p_vs_cur" -lt $((p_vs_cnt - 1)) ] && p_vs_cur=$((p_vs_cur + 1)) ;;
       ENTER)
         if [ "$p_vs_cnt" -gt 0 ]; then
-          p_vs_nm=$(p_line "$p_vs_list" "$((p_vs_cur + 1))")
+          p_line "$p_vs_list" "$((p_vs_cur + 1))"
+          p_vs_nm=$P_LINE
           if p_link_in_repo "$p_vs_dir/$p_vs_nm"; then
             P_MSG="已跳过: $p_vs_nm 的软链指向当前仓库，不召回"
           else
@@ -862,7 +1107,8 @@ p_view_apps() {
   while [ "$P_QUIT" -eq 0 ]; do
     p_apps_build
     p_va_list=$P_APPS_LIST
-    p_va_cnt=$(p_count_lines "$p_va_list")
+    p_count_lines "$p_va_list"
+    p_va_cnt=$P_COUNT
     if [ "$p_va_cnt" -eq 0 ]; then
       p_va_cur=0
     elif [ "$p_va_cur" -ge "$p_va_cnt" ]; then
@@ -877,7 +1123,8 @@ p_view_apps() {
       p_va_stop=$((P_WSTART + P_AVAIL))
       [ "$p_va_stop" -gt "$p_va_cnt" ] && p_va_stop=$p_va_cnt
       while [ "$p_va_i" -lt "$p_va_stop" ]; do
-        p_va_row=$(p_line "$p_va_list" "$((p_va_i + 1))")
+        p_line "$p_va_list" "$((p_va_i + 1))"
+        p_va_row=$P_LINE
         p_va_nm=${p_va_row%%|*}
         p_va_path=${p_va_row#*|}
         if [ -d "$p_va_path" ]; then
@@ -903,12 +1150,12 @@ p_view_apps() {
       DOWN) P_MSG=""; [ "$p_va_cur" -lt $((p_va_cnt - 1)) ] && p_va_cur=$((p_va_cur + 1)) ;;
       ENTER)
         if [ "$p_va_cnt" -gt 0 ]; then
-          p_va_row=$(p_line "$p_va_list" "$((p_va_cur + 1))")
+          p_line "$p_va_list" "$((p_va_cur + 1))"
+          p_va_row=$P_LINE
           p_va_nm=${p_va_row%%|*}
           p_va_path=${p_va_row#*|}
           P_MSG=""
           p_view_agent_skills "$p_va_nm" "$p_va_path"
-          P_MSG=""
         fi ;;
       ESC) P_MSG=""; return ;;
       Q|EOF) P_QUIT=1; return ;;
@@ -916,33 +1163,54 @@ p_view_apps() {
   done
 }
 
-p_sel_has() {
-  printf '%s\n' "$P_SEL" | grep -Fx "$1" >/dev/null 2>&1
+p_list_has() {
+  p_lh_rest=$1
+  while [ -n "$p_lh_rest" ]; do
+    p_lh_line=${p_lh_rest%%"$p_nl"*}
+    [ "$p_lh_line" = "$2" ] && return 0
+    case $p_lh_rest in
+      *"$p_nl"*) p_lh_rest=${p_lh_rest#*"$p_nl"} ;;
+      *) break ;;
+    esac
+  done
+  return 1
 }
 
-p_sel_count() {
-  printf '%s\n' "$P_SEL" | grep -c . || true
+p_list_remove() {
+  p_lr_out=""
+  p_lr_rest=$1
+  while [ -n "$p_lr_rest" ]; do
+    p_lr_line=${p_lr_rest%%"$p_nl"*}
+    case $p_lr_rest in
+      *"$p_nl"*) p_lr_rest=${p_lr_rest#*"$p_nl"} ;;
+      *) p_lr_rest="" ;;
+    esac
+    [ -n "$p_lr_line" ] || continue
+    [ "$p_lr_line" = "$2" ] && continue
+    p_lr_out="${p_lr_out:+$p_lr_out$p_nl}$p_lr_line"
+  done
+  P_LIST=$p_lr_out
 }
+
+p_sel_has() { p_list_has "$P_SEL" "$1"; }
+
+p_sel_count() { p_count_lines "$P_SEL"; P_SEL_N=$P_COUNT; }
 
 p_sel_toggle() {
   if p_sel_has "$1"; then
-    P_SEL=$(printf '%s\n' "$P_SEL" | grep -Fxv "$1" || true)
+    p_list_remove "$P_SEL" "$1"; P_SEL=$P_LIST
   else
     P_SEL="${P_SEL:+$P_SEL$p_nl}$1"
   fi
 }
 
-p_sk_has() {
-  printf '%s\n' "$P_SEL_SKILL" | grep -Fx "$1" >/dev/null 2>&1
-}
+p_sk_has() { p_list_has "$P_SEL_SKILL" "$1"; }
 
-p_sk_count() {
-  printf '%s\n' "$P_SEL_SKILL" | grep -c . || true
-}
+p_sk_count() { p_count_lines "$P_SEL_SKILL"; P_SK_N=$P_COUNT; }
 
 p_sk_toggle() {
   if p_sk_has "$1"; then
-    P_SEL_SKILL=$(printf '%s\n' "$P_SEL_SKILL" | grep -Fxv "$1" || true)
+    p_list_remove "$P_SEL_SKILL" "$1"; P_SEL_SKILL=$P_LIST
   else
     P_SEL_SKILL="${P_SEL_SKILL:+$P_SEL_SKILL$p_nl}$1"
   fi
@@ -950,12 +1218,15 @@ p_sk_toggle() {
 
 p_sk_prune() {
   p_sp_keep=""
-  p_sp_rest="${P_SEL_SKILL}${p_nl}"
+  p_sp_rest=$P_SEL_SKILL
   while [ -n "$p_sp_rest" ]; do
     p_sp_nm=${p_sp_rest%%"$p_nl"*}
-    p_sp_rest=${p_sp_rest#*"$p_nl"}
+    case $p_sp_rest in
+      *"$p_nl"*) p_sp_rest=${p_sp_rest#*"$p_nl"} ;;
+      *) p_sp_rest="" ;;
+    esac
     [ -n "$p_sp_nm" ] || continue
-    if printf '%s\n' "$1" | grep -Fx "$p_sp_nm" >/dev/null 2>&1; then
+    if p_list_has "$1" "$p_sp_nm"; then
       p_sp_keep="${p_sp_keep:+$p_sp_keep$p_nl}$p_sp_nm"
     fi
   done
@@ -993,6 +1264,11 @@ p_install_one() {
     p_result_add "$p_io_skill -> $p_io_app: 失败，仓库技能目录不存在或缺少 SKILL.md: $p_io_src"
     return 0
   fi
+  if ! validate_skill "$p_io_src" "$p_io_skill"; then
+    p_validate_fail_msg
+    p_result_add "$p_io_skill -> $p_io_app: 失败，$P_VMSG"
+    return 0
+  fi
   p_io_real=$(CDPATH= cd -P "$p_io_src" && pwd) || {
     p_result_add "$p_io_skill -> $p_io_app: 失败，无法解析技能目录: $p_io_src"
     return 0
@@ -1006,57 +1282,75 @@ p_install_one() {
     return 0
   fi
   if [ "$p_io_how" = symlink ]; then
+    p_io_tmp="$p_io_dir/.skill-helper-panel-link-$p_io_skill-$$"
+    rm -f "$p_io_tmp" 2>/dev/null || true
+    if ! ln -s "$p_io_real" "$p_io_tmp" 2>/dev/null; then
+      p_result_add "$p_io_skill -> $p_io_app: 失败，创建软链失败: $p_io_dst"
+      return 0
+    fi
+    p_io_old=""
     if [ "$p_io_over" -eq 1 ]; then
-      if [ -L "$p_io_dst" ]; then
-        rm -f "$p_io_dst" 2>/dev/null || true
-      else
-        rm -R "$p_io_dst" 2>/dev/null || true
-      fi
-      if exists "$p_io_dst"; then
+      p_io_old="$p_io_dir/.skill-helper-panel-old-$p_io_skill-$$"
+      rm -R "$p_io_old" 2>/dev/null || true
+      if ! mv "$p_io_dst" "$p_io_old"; then
+        rm -f "$p_io_tmp" 2>/dev/null || true
         p_result_add "$p_io_skill -> $p_io_app: 失败，无法删除旧目标: $p_io_dst"
         return 0
       fi
     fi
-    if ln -s "$p_io_real" "$p_io_dst" 2>/dev/null; then
+    if mv "$p_io_tmp" "$p_io_dst" 2>/dev/null; then
       if [ "$p_io_over" -eq 1 ]; then
+        rm -R "$p_io_old" 2>/dev/null || true
         p_result_add "$p_io_skill -> $p_io_app: 已覆盖并软链 $p_io_dst -> $p_io_real"
       else
         p_result_add "$p_io_skill -> $p_io_app: 已软链 $p_io_dst -> $p_io_real"
       fi
     else
-      p_result_add "$p_io_skill -> $p_io_app: 失败，创建软链失败: $p_io_dst"
+      if [ "$p_io_over" -eq 1 ] && exists "$p_io_old"; then
+        if mv "$p_io_old" "$p_io_dst" 2>/dev/null; then
+          p_result_add "$p_io_skill -> $p_io_app: 失败，创建软链失败: $p_io_dst"
+        else
+          p_result_add "$p_io_skill -> $p_io_app: 失败，创建软链失败且旧目标恢复失败；旧目标仍在 $p_io_old"
+        fi
+      else
+        p_result_add "$p_io_skill -> $p_io_app: 失败，创建软链失败: $p_io_dst"
+      fi
+      rm -f "$p_io_tmp" 2>/dev/null || true
     fi
     return 0
   fi
   p_io_stage="$p_io_dir/.skill-helper-panel-staging-$p_io_skill-$$"
-  rm -R "$p_io_stage" 2>/dev/null || true
-  if ! mkdir -p "$p_io_stage" 2>/dev/null; then
-    p_result_add "$p_io_skill -> $p_io_app: 失败，无法创建暂存目录: $p_io_stage"
+  if ! p_panel_stage_copy "$p_io_src" "$p_io_stage" "$p_io_skill" 1; then
+    p_result_add "$p_io_skill -> $p_io_app: 失败，$P_MSG"
     return 0
   fi
-  if ! cp -R -p "$p_io_src" "$p_io_stage/$p_io_skill"; then
-    rm -R "$p_io_stage" 2>/dev/null || true
-    p_result_add "$p_io_skill -> $p_io_app: 失败，复制失败: $p_io_src"
-    return 0
-  fi
-  if exists "$p_io_dst"; then
-    if [ -L "$p_io_dst" ]; then
-      rm -f "$p_io_dst" 2>/dev/null || true
-    else
-      rm -R "$p_io_dst" 2>/dev/null || true
-    fi
-    if exists "$p_io_dst"; then
+  p_io_old=""
+  if [ "$p_io_over" -eq 1 ]; then
+    p_io_old="$p_io_dir/.skill-helper-panel-old-$p_io_skill-$$"
+    rm -R "$p_io_old" 2>/dev/null || true
+    if ! mv "$p_io_dst" "$p_io_old"; then
       rm -R "$p_io_stage" 2>/dev/null || true
       p_result_add "$p_io_skill -> $p_io_app: 失败，无法删除旧目标: $p_io_dst"
       return 0
     fi
   fi
   if ! mv "$p_io_stage/$p_io_skill" "$p_io_dst"; then
+    if [ "$p_io_over" -eq 1 ] && exists "$p_io_old"; then
+      if mv "$p_io_old" "$p_io_dst" 2>/dev/null; then
+        p_result_add "$p_io_skill -> $p_io_app: 失败，落位失败: $p_io_dst"
+      else
+        p_result_add "$p_io_skill -> $p_io_app: 失败，落位失败且旧目标恢复失败；旧目标仍在 $p_io_old"
+      fi
+    else
+      p_result_add "$p_io_skill -> $p_io_app: 失败，落位失败: $p_io_dst"
+    fi
     rm -R "$p_io_stage" 2>/dev/null || true
-    p_result_add "$p_io_skill -> $p_io_app: 失败，落位失败: $p_io_dst"
     return 0
   fi
   rmdir "$p_io_stage" 2>/dev/null || true
+  if [ "$p_io_over" -eq 1 ] && [ -n "$p_io_old" ] && exists "$p_io_old"; then
+    rm -R "$p_io_old" 2>/dev/null || true
+  fi
   if [ "$p_io_over" -eq 1 ]; then
     p_result_add "$p_io_skill -> $p_io_app: 已覆盖并复制到 $p_io_dst"
   else
@@ -1090,7 +1384,8 @@ p_view_result() {
   p_vr_title=$1
   p_vr_cur=0
   while [ "$P_QUIT" -eq 0 ]; do
-    p_vr_cnt=$(p_count_lines "$P_RESULT")
+    p_count_lines "$P_RESULT"
+    p_vr_cnt=$P_COUNT
     if [ "$p_vr_cnt" -eq 0 ]; then
       p_vr_cur=0
     elif [ "$p_vr_cur" -ge "$p_vr_cnt" ]; then
@@ -1105,7 +1400,8 @@ p_view_result() {
       p_vr_stop=$((P_WSTART + P_AVAIL))
       [ "$p_vr_stop" -gt "$p_vr_cnt" ] && p_vr_stop=$p_vr_cnt
       while [ "$p_vr_i" -lt "$p_vr_stop" ]; do
-        p_vr_line=$(p_line "$P_RESULT" "$((p_vr_i + 1))")
+        p_line "$P_RESULT" "$((p_vr_i + 1))"
+        p_vr_line=$P_LINE
         if [ "$p_vr_i" -eq "$p_vr_cur" ]; then
           p_row_sel "$p_vr_line"
         else
@@ -1128,15 +1424,17 @@ p_view_result() {
 
 p_view_install_mode() {
   while [ "$P_QUIT" -eq 0 ]; do
-    p_frame_begin "安装方式 — 已选 $(p_sk_count) 个技能 × $(p_sel_count) 个应用"
+    p_sk_count
+    p_sel_count
+    p_frame_begin "安装方式 — 已选 $P_SK_N 个技能 × $P_SEL_N 个应用"
     p_row "A) 复制: 把技能目录复制到目标应用的 skills 目录"
     p_row "B) 软链: 在目标应用 skills 目录建指向仓库技能目录的软链"
     P_MSG=""
     p_frame_end "(A)复制  (B)软链  (Esc)返回  (Q)退出"
     p_read_key
     case $PKEY in
-      A) p_do_install_all copy; p_view_result "安装结果 — $(p_sk_count) 个技能 × $(p_sel_count) 个应用（复制）"; P_INSTALL_DONE=1; return ;;
-      B) p_do_install_all symlink; p_view_result "安装结果 — $(p_sk_count) 个技能 × $(p_sel_count) 个应用（软链）"; P_INSTALL_DONE=1; return ;;
+      A) p_do_install_all copy; p_sk_count; p_sel_count; p_view_result "安装结果 — $P_SK_N 个技能 × $P_SEL_N 个应用（复制）"; P_INSTALL_DONE=1; return ;;
+      B) p_do_install_all symlink; p_sk_count; p_sel_count; p_view_result "安装结果 — $P_SK_N 个技能 × $P_SEL_N 个应用（软链）"; P_INSTALL_DONE=1; return ;;
       ESC) P_MSG=""; return ;;
       Q|EOF) P_QUIT=1; return ;;
     esac
@@ -1146,15 +1444,17 @@ p_view_install_mode() {
 p_view_apps_install() {
   p_ai_cur=0
   P_SEL=""
-  if [ "$(p_sk_count)" -eq 1 ]; then
+  p_sk_count
+  if [ "$P_SK_N" -eq 1 ]; then
     p_ai_label="技能: $P_SEL_SKILL"
   else
-    p_ai_label="已选 $(p_sk_count) 个技能"
+    p_ai_label="已选 $P_SK_N 个技能"
   fi
   while [ "$P_QUIT" -eq 0 ]; do
     p_apps_build
     p_ai_list=$P_APPS_LIST
-    p_ai_cnt=$(p_count_lines "$p_ai_list")
+    p_count_lines "$p_ai_list"
+    p_ai_cnt=$P_COUNT
     if [ "$p_ai_cnt" -eq 0 ]; then
       p_ai_cur=0
     elif [ "$p_ai_cur" -ge "$p_ai_cnt" ]; then
@@ -1169,7 +1469,8 @@ p_view_apps_install() {
       p_ai_stop=$((P_WSTART + P_AVAIL))
       [ "$p_ai_stop" -gt "$p_ai_cnt" ] && p_ai_stop=$p_ai_cnt
       while [ "$p_ai_i" -lt "$p_ai_stop" ]; do
-        p_ai_row=$(p_line "$p_ai_list" "$((p_ai_i + 1))")
+        p_line "$p_ai_list" "$((p_ai_i + 1))"
+        p_ai_row=$P_LINE
         p_ai_nm=${p_ai_row%%|*}
         p_ai_path=${p_ai_row#*|}
         if [ -d "$p_ai_path" ]; then
@@ -1202,7 +1503,8 @@ p_view_apps_install() {
       DOWN) P_MSG=""; [ "$p_ai_cur" -lt $((p_ai_cnt - 1)) ] && p_ai_cur=$((p_ai_cur + 1)) ;;
       " ")
         if [ "$p_ai_cnt" -gt 0 ]; then
-          p_ai_row=$(p_line "$p_ai_list" "$((p_ai_cur + 1))")
+          p_line "$p_ai_list" "$((p_ai_cur + 1))"
+          p_ai_row=$P_LINE
           p_ai_nm=${p_ai_row%%|*}
           p_ai_path=${p_ai_row#*|}
           if [ -d "$p_ai_path" ]; then
@@ -1213,7 +1515,8 @@ p_view_apps_install() {
           fi
         fi ;;
       ENTER)
-        if [ "$(p_sel_count)" -eq 0 ]; then
+        p_sel_count
+        if [ "$P_SEL_N" -eq 0 ]; then
           P_MSG="请先用空格至少勾选一个应用"
         else
           P_MSG=""
@@ -1231,7 +1534,8 @@ p_view_main() {
   while [ "$P_QUIT" -eq 0 ]; do
     p_vm_list=$(p_list_skill_dirs "$P_SKILLS")
     p_sk_prune "$p_vm_list"
-    p_vm_cnt=$(p_count_lines "$p_vm_list")
+    p_count_lines "$p_vm_list"
+    p_vm_cnt=$P_COUNT
     if [ "$p_vm_cnt" -eq 0 ]; then
       p_vm_cur=0
     elif [ "$p_vm_cur" -ge "$p_vm_cnt" ]; then
@@ -1246,7 +1550,8 @@ p_view_main() {
       p_vm_stop=$((P_WSTART + P_AVAIL))
       [ "$p_vm_stop" -gt "$p_vm_cnt" ] && p_vm_stop=$p_vm_cnt
       while [ "$p_vm_i" -lt "$p_vm_stop" ]; do
-        p_vm_nm=$(p_line "$p_vm_list" "$((p_vm_i + 1))")
+        p_line "$p_vm_list" "$((p_vm_i + 1))"
+        p_vm_nm=$P_LINE
         if p_sk_has "$p_vm_nm"; then
           p_vm_mark='[✓]'
         else
@@ -1270,12 +1575,14 @@ p_view_main() {
       DOWN) P_MSG=""; [ "$p_vm_cur" -lt $((p_vm_cnt - 1)) ] && p_vm_cur=$((p_vm_cur + 1)) ;;
       " ")
         if [ "$p_vm_cnt" -gt 0 ]; then
-          p_vm_nm=$(p_line "$p_vm_list" "$((p_vm_cur + 1))")
+          p_line "$p_vm_list" "$((p_vm_cur + 1))"
+          p_vm_nm=$P_LINE
           p_sk_toggle "$p_vm_nm"
           P_MSG=""
         fi ;;
       ENTER)
-        if [ "$(p_sk_count)" -eq 0 ]; then
+        p_sk_count
+        if [ "$P_SK_N" -eq 0 ]; then
           P_MSG="请先用空格至少勾选一个技能"
         else
           P_MSG=""
@@ -1289,7 +1596,8 @@ p_view_main() {
         fi ;;
       D)
         if [ "$p_vm_cnt" -gt 0 ]; then
-          p_vm_nm=$(p_line "$p_vm_list" "$((p_vm_cur + 1))")
+          p_line "$p_vm_list" "$((p_vm_cur + 1))"
+          p_vm_nm=$P_LINE
           p_trash_one "$p_vm_nm"
         else
           P_MSG="没有可移动的 skill"
@@ -1316,7 +1624,9 @@ run_panel() {
   fi
   P_REPO="$REPO_ROOT"
   P_TRASH="$(dirname "$REPO_ROOT")/.trash"
-  P_BACKUP_DIR="$REPO_ROOT/.backup"
+  p_bk_root=${SKILL_HUB_BACKUP_DIR:-}
+  [ -n "$p_bk_root" ] || p_bk_root="$(dirname "$P_REPO")/.skill-backups"
+  P_BACKUP_DIR=$(abs_path "$p_bk_root")
   P_MSG=""
   P_QUIT=0
   PKEY=""
@@ -1328,8 +1638,13 @@ run_panel() {
   P_PREV_COLS=""
   P_BUF=""
   P_BUF_N=0
+  P_PEND=""
+  P_PEND_N=0
+  P_APPS_READY=0
+  P_MARK_CACHE=""
   P_REDRAW=1
   P_COLOR=0
+  p_locale_init
   p_color_init
   PANEL_STTY=$(stty -g 2>/dev/null) || die 2 "无法保存终端状态"
   stty -echo -icanon min 1 time 0 2>/dev/null || die 2 "无法切换终端到交互模式"
@@ -1374,19 +1689,13 @@ if [ "$mode" = workspace ]; then
   fi
 fi
 
-repo_has_direct_skill() {
-  for d in "$REPO_ROOT"/*/; do
-    [ -f "${d}SKILL.md" ] && return 0
-  done
-  return 1
-}
 if [ -n "$skills_dir_opt" ]; then
   SKILLS_SRC=$(abs_path "$skills_dir_opt"); SKILLS_RULE="flag:--skills-dir"
 elif [ -n "${SKILL_HUB_SKILLS_DIR:-}" ]; then
   SKILLS_SRC=$(abs_path "$SKILL_HUB_SKILLS_DIR"); SKILLS_RULE="env:SKILL_HUB_SKILLS_DIR"
 elif [ -d "$REPO_ROOT/skills" ]; then
   SKILLS_SRC="$REPO_ROOT/skills"; SKILLS_RULE="repo:skills/"
-elif repo_has_direct_skill; then
+elif p_repo_has_direct_skill; then
   SKILLS_SRC="$REPO_ROOT"; SKILLS_RULE="repo:仓库根（技能位于仓库根）"
 else
   SKILLS_SRC="$REPO_ROOT/skills"; SKILLS_RULE="repo:skills/（默认，未找到）"
@@ -1404,101 +1713,15 @@ list_skills() {
   done
 }
 
-# 校验技能目录：SKILL.md / frontmatter name / 官方工具（存在时）。失败即 die 4，成功写 validator。
-validate_skill() {
-  v_dir=$1
-  v_name=$2
-  v_md="$v_dir/SKILL.md"
-  [ -f "$v_md" ] || die 4 "技能目录缺少 SKILL.md: $v_dir"
-  v_fm=$(awk '
-  BEGIN { open = 0; finished = 0; name_found = 0; name_val = "" }
-  NR == 1 {
-    sub(/\r$/, "")
-    if ($0 !~ /^---[[:space:]]*$/) { print "NOFM"; finished = 1; exit }
-    open = 1
-    next
-  }
-  {
-    sub(/\r$/, "")
-    if (!open) exit
-    if ($0 ~ /^---[[:space:]]*$/) {
-      finished = 1
-      if (name_found) print "NAME=" name_val
-      else print "NONAME"
-      exit
-    }
-    if (!name_found) {
-      key = $0
-      sub(/:.*/, "", key)
-      if (key == "name") {
-        name_val = $0
-        sub(/^name:[[:space:]]*/, "", name_val)
-        name_found = 1
-      }
-    }
-  }
-  END {
-    if (!finished && open) print "NOEND"
-    if (!finished && !open) print "NOFM"
-  }
-' "$v_md")
-  case $v_fm in
-    NAME=*) v_fm_name=${v_fm#NAME=} ;;
-    NOFM) die 4 "$v_dir/SKILL.md 第一行不是 YAML frontmatter 起始 '---'" ;;
-    NOEND) die 4 "$v_dir/SKILL.md 的 frontmatter 缺少结束 '---'" ;;
-    *) die 4 "$v_dir/SKILL.md 的 frontmatter 缺少 name 字段" ;;
-  esac
-  v_fm_name=$(printf '%s' "$v_fm_name" | sed -e 's/\r$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-  case $v_fm_name in
-    \"*) v_fm_name=${v_fm_name#\"}; v_fm_name=${v_fm_name%\"} ;;
-    \'*) v_fm_name=${v_fm_name#\'}; v_fm_name=${v_fm_name%\'} ;;
-    *) v_fm_name=$(printf '%s' "$v_fm_name" | sed -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//') ;;
-  esac
-  [ -n "$v_fm_name" ] || die 4 "$v_dir/SKILL.md 的 name 为空"
-  [ "$v_fm_name" = "$v_name" ] || die 4 "frontmatter name ($v_fm_name) 与目录名 ($v_name) 不一致: $v_dir"
-  printf '%s' "$v_fm_name" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' || die 4 "frontmatter name 不合规: $v_fm_name"
-  case $v_fm_name in *-backup) die 4 "frontmatter name 不能以 -backup 结尾（该后缀保留给召回备份）: $v_fm_name" ;; esac
-  [ "${#v_fm_name}" -le 64 ] || die 4 "frontmatter name 超过 64 字符: $v_fm_name"
-
-  if command -v skills-ref >/dev/null 2>&1; then
-    if v_ref_out=$(skills-ref validate "$v_dir" 2>&1); then
-      validator="skills-ref 校验通过"
-    else
-      err "$v_ref_out"
-      die 4 "skills-ref validate 未通过: $v_dir"
-    fi
-  else
-    validator="skills-ref 缺失（未确认官方合规，仅本地校验）"
-  fi
-}
-
 if [ "$recall" -eq 0 ]; then
   SRC="$SKILLS_SRC/$skill"
   [ -d "$SRC" ] || die 4 "技能不存在: $SRC（可用技能: $(list_skills "$SKILLS_SRC")）"
-  validate_skill "$SRC" "$skill"
+  validate_or_die "$SRC" "$skill"
 fi
 
 # ---- 打包为 zip ----
 count_zip_files() {
   find "$1" -type f ! -name '*.DS_Store' ! -name '*.pyc' ! -path '*__pycache__*' | wc -l | tr -d ' '
-}
-
-verify_copy() {
-  vc_src=$1
-  vc_dst=$2
-  vc_src_files=$(find "$vc_src" -type f | wc -l | tr -d ' ')
-  vc_dst_files=$(find "$vc_dst" -type f | wc -l | tr -d ' ')
-  vc_src_exec=$(find "$vc_src" -type f -perm -u+x | wc -l | tr -d ' ')
-  vc_dst_exec=$(find "$vc_dst" -type f -perm -u+x | wc -l | tr -d ' ')
-  if [ "$vc_src_files" != "$vc_dst_files" ] || [ "$vc_src_exec" != "$vc_dst_exec" ] || [ ! -f "$vc_dst/SKILL.md" ]; then
-    err "复制校验失败（文件 $vc_dst_files/$vc_src_files，可执行 $vc_dst_exec/$vc_src_exec）"
-    return 1
-  fi
-  if ! diff -r "$vc_src" "$vc_dst" >/dev/null 2>&1; then
-    err "复制内容校验失败: $vc_src → $vc_dst"
-    return 1
-  fi
-  return 0
 }
 
 if [ "$mode" = zip ]; then
@@ -1652,7 +1875,7 @@ if [ "$recall" -eq 1 ]; then
   d_real=$(CDPATH= cd -P "$SKILLS_SRC" && pwd)
   d_real="$d_real/$skill"
   [ "$s_real" = "$d_real" ] && die 2 "源与目标是同一目录，拒绝召回: $SRC"
-  validate_skill "$SRC" "$skill"
+  validate_or_die "$SRC" "$skill"
 
   BACKUP="$SKILLS_SRC/$skill-backup"
   existed=0
@@ -1688,13 +1911,11 @@ if [ "$recall" -eq 1 ]; then
     target=$DEST
     backup=$BACKUP
     if ! mv "$DEST" "$BACKUP"; then
-      if [ -n "$old_backup_tmp" ]; then mv "$old_backup_tmp" "$BACKUP"; fi
+      if [ -n "$old_backup_tmp" ] && exists "$old_backup_tmp"; then
+        if mv "$old_backup_tmp" "$BACKUP"; then old_backup_tmp=""; fi
+      fi
       backup=""
       die 6 "备份失败，目标未改动: $DEST"
-    fi
-    if [ -n "$old_backup_tmp" ]; then
-      rm -R "$old_backup_tmp" || err "警告: 旧备份残留: $old_backup_tmp"
-      old_backup_tmp=""
     fi
   fi
 
@@ -1708,6 +1929,7 @@ if [ "$recall" -eq 1 ]; then
   fi
 
   if ! verify_copy "$SRC" "$stage/$skill"; then
+    err "$VERIFY_MSG"
     rm -R "$stage" 2>/dev/null || true
     rollback
     die 7 "复制校验失败: $SRC"
@@ -1719,6 +1941,10 @@ if [ "$recall" -eq 1 ]; then
     die 7 "落位失败: $DEST"
   fi
   rmdir "$stage" 2>/dev/null || true
+  if [ -n "$old_backup_tmp" ] && exists "$old_backup_tmp"; then
+    rm -R "$old_backup_tmp" || err "警告: 旧备份残留: $old_backup_tmp"
+    old_backup_tmp=""
+  fi
 
   say "结果 / result"
   say "  源 source   : $SRC"
@@ -1798,10 +2024,11 @@ if ! cp -R -p "$SRC" "$stage/$skill"; then
   die 7 "复制失败（源未改动）: $SRC"
 fi
 
-if ! verify_copy "$SRC" "$stage/$skill"; then
-  rm -R "$stage" 2>/dev/null || true
-  rollback
-  die 7 "复制校验失败: $SRC"
+  if ! verify_copy "$SRC" "$stage/$skill"; then
+    err "$VERIFY_MSG"
+    rm -R "$stage" 2>/dev/null || true
+    rollback
+    die 7 "复制校验失败: $SRC"
 fi
 
 if ! mv "$stage/$skill" "$target"; then
