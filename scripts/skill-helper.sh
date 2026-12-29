@@ -492,6 +492,27 @@ p_skill_mark() {
   fi
 }
 
+p_skill_kind() {
+  if [ -L "$1" ]; then
+    printf '软链'
+  else
+    printf '文件'
+  fi
+}
+
+p_link_in_repo() {
+  [ -L "$1" ] || return 1
+  p_lr_real=$(CDPATH= cd -P "$1" 2>/dev/null && pwd -P) || p_lr_real=""
+  if [ -z "$p_lr_real" ]; then
+    p_lr_real=$(readlink -f "$1" 2>/dev/null || true)
+  fi
+  [ -n "$p_lr_real" ] || return 1
+  p_lr_repo=$(CDPATH= cd -P "${P_REPO:-$REPO_ROOT}" 2>/dev/null && pwd -P) || p_lr_repo=${P_REPO:-$REPO_ROOT}
+  [ "$p_lr_real" = "$p_lr_repo" ] && return 0
+  case $p_lr_real in "$p_lr_repo"/*) return 0 ;; esac
+  return 1
+}
+
 p_import_new() {
   p_in_src=$1
   p_in_name=$2
@@ -797,10 +818,11 @@ p_view_agent_skills() {
       while [ "$p_vs_i" -lt "$p_vs_stop" ]; do
         p_vs_nm=$(p_line "$p_vs_list" "$((p_vs_i + 1))")
         p_vs_mark=$(p_skill_mark "$p_vs_nm" "$p_vs_dir/$p_vs_nm")
+        p_vs_kind=$(p_skill_kind "$p_vs_dir/$p_vs_nm")
         if [ -n "$p_vs_mark" ]; then
-          p_vs_show="$p_vs_nm  [$p_vs_mark]"
+          p_vs_show="$p_vs_nm  [$p_vs_mark] [$p_vs_kind]"
         else
-          p_vs_show="$p_vs_nm"
+          p_vs_show="$p_vs_nm  [$p_vs_kind]"
         fi
         if [ "$p_vs_i" -eq "$p_vs_cur" ]; then
           p_row_sel "$p_vs_show"
@@ -820,10 +842,14 @@ p_view_agent_skills() {
       ENTER)
         if [ "$p_vs_cnt" -gt 0 ]; then
           p_vs_nm=$(p_line "$p_vs_list" "$((p_vs_cur + 1))")
-          p_do_recall "$p_vs_dir/$p_vs_nm" "$p_vs_nm"
-          case $P_MSG in
-            已导入:*|已覆盖:*) return ;;
-          esac
+          if p_link_in_repo "$p_vs_dir/$p_vs_nm"; then
+            P_MSG="已跳过: $p_vs_nm 的软链指向当前仓库，不召回"
+          else
+            p_do_recall "$p_vs_dir/$p_vs_nm" "$p_vs_nm"
+            case $P_MSG in
+              已导入:*|已覆盖:*) return ;;
+            esac
+          fi
         fi ;;
       ESC) P_MSG=""; return ;;
       Q|EOF) P_QUIT=1; return ;;
