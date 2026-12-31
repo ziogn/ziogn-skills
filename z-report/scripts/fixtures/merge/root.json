@@ -1,0 +1,11 @@
+{
+  "config": [
+    {
+      "key": "共享",
+      "supportFileType": [
+        "markdown"
+      ]
+    }
+  ],
+  "storagePath": "./sub/child.json"
+}

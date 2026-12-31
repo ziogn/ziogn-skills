@@ -1,0 +1,18 @@
+/* z-report 公共基础样式（来源 templates/_base.css） */
+:root{--ink:#1d2430;--muted:#5b6675;--line:#dfe4ea;--bg:#f6f7f9;--card:#fff;--accent:#2563eb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.75 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:32px 28px 56px}
+header.doc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:26px 28px}
+header.doc h1{margin:0 0 10px;font-size:26px;line-height:1.35}
+.meta{display:flex;flex-wrap:wrap;gap:8px 22px;color:var(--muted);font-size:13px}
+.meta b{color:var(--ink);font-weight:600}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px 26px;margin:16px 0}
+section h2{margin:0 0 12px;font-size:19px;border-left:4px solid var(--accent);padding-left:10px}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{background:#f1f4f8;font-weight:600}
+tbody tr:nth-child(even) td{background:#fafbfc}
+.note{color:var(--muted);font-size:13px}
+footer{margin-top:22px;color:var(--muted);font-size:12px;text-align:center}
+@media print{body{background:#fff}.wrap{max-width:none;padding:0}section,header.doc{border-color:#ccc;break-inside:avoid}}

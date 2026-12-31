@@ -1,0 +1,18 @@
+{
+  "config": [
+    {
+      "key": "共享",
+      "supportFileType": [
+        "html"
+      ]
+    },
+    {
+      "key": "子级",
+      "supportFileType": [
+        "html",
+        "markdown"
+      ]
+    }
+  ],
+  "apiPath": "./shared-storage.json"
+}

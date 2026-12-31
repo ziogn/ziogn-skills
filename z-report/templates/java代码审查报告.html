@@ -5,48 +5,52 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{报告标题}}</title>
 <style>
-  :root{--ink:#1d2430;--muted:#5b6675;--line:#dfe4ea;--bg:#f6f7f9;--card:#fff;--accent:#2563eb;--blocker:#7f1d1d;--critical:#c62828;--major:#c77700;--minor:#2563eb;--info:#5b6675}
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.75 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif}
-  .wrap{max-width:1040px;margin:0 auto;padding:32px 28px 56px}
-  header.doc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:26px 28px}
-  header.doc h1{margin:0 0 10px;font-size:26px;line-height:1.35}
-  .meta{display:flex;flex-wrap:wrap;gap:8px 22px;color:var(--muted);font-size:13px}
-  .meta b{color:var(--ink);font-weight:600}
-  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:18px 0}
-  .stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
-  .stat b{display:block;font-size:24px;line-height:1.2}
-  .stat span{color:var(--muted);font-size:12px}
-  .stat.blocker b{color:var(--blocker)}.stat.critical b{color:var(--critical)}.stat.major b{color:var(--major)}.stat.minor b{color:var(--minor)}
-  section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px 26px;margin:16px 0}
-  section h2{margin:0 0 12px;font-size:19px;border-left:4px solid var(--accent);padding-left:10px}
-  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
-  th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
-  th{background:#f1f4f8;font-weight:600}
-  tbody tr:nth-child(even) td{background:#fafbfc}
-  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f2f4f7;padding:1px 5px;border-radius:4px}
-  pre{background:#1d2430;color:#e6edf3;padding:12px 14px;border-radius:8px;overflow:auto;font-size:13px;line-height:1.6}
-  pre code{background:none;color:inherit;padding:0}
-  .badge{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
-  .badge.blocker{background:#fde2e2;color:var(--blocker)}
-  .badge.critical{background:#fde8e8;color:var(--critical)}
-  .badge.major{background:#fdf1dc;color:var(--major)}
-  .badge.minor{background:#e8f0fe;color:var(--minor)}
-  .badge.info{background:#eef0f3;color:var(--info)}
-  .issue{border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:14px 0;background:#fff}
-  .issue.blocker{border-left:5px solid var(--blocker)}
-  .issue.critical{border-left:5px solid var(--critical)}
-  .issue.major{border-left:5px solid var(--major)}
-  .issue.minor{border-left:5px solid var(--minor)}
-  .issue.info{border-left:5px solid var(--info)}
-  .issue h4{margin:0 0 8px;font-size:15px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-  .issue .loc{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--muted)}
-  .issue dl{margin:6px 0 0;font-size:14px}
-  .issue dt{font-weight:600;margin-top:8px}
-  .issue dd{margin:2px 0 0;color:#333b47}
-  .note{color:var(--muted);font-size:13px}
-  footer{margin-top:22px;color:var(--muted);font-size:12px;text-align:center}
-  @media print{body{background:#fff}.wrap{max-width:none;padding:0}section,header.doc,.issue{border-color:#ccc;break-inside:avoid}pre{white-space:pre-wrap}}
+/* z-report 公共基础样式（来源 templates/_base.css） */
+:root{--ink:#1d2430;--muted:#5b6675;--line:#dfe4ea;--bg:#f6f7f9;--card:#fff;--accent:#2563eb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.75 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:32px 28px 56px}
+header.doc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:26px 28px}
+header.doc h1{margin:0 0 10px;font-size:26px;line-height:1.35}
+.meta{display:flex;flex-wrap:wrap;gap:8px 22px;color:var(--muted);font-size:13px}
+.meta b{color:var(--ink);font-weight:600}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px 26px;margin:16px 0}
+section h2{margin:0 0 12px;font-size:19px;border-left:4px solid var(--accent);padding-left:10px}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{background:#f1f4f8;font-weight:600}
+tbody tr:nth-child(even) td{background:#fafbfc}
+.note{color:var(--muted);font-size:13px}
+footer{margin-top:22px;color:var(--muted);font-size:12px;text-align:center}
+@media print{body{background:#fff}.wrap{max-width:none;padding:0}section,header.doc{border-color:#ccc;break-inside:avoid}}
+:root{--blocker:#7f1d1d;--critical:#c62828;--major:#c77700;--minor:#2563eb;--info:#5b6675}
+.wrap{max-width:1040px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:18px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.stat b{display:block;font-size:24px;line-height:1.2}
+.stat span{color:var(--muted);font-size:12px}
+.stat.blocker b{color:var(--blocker)}.stat.critical b{color:var(--critical)}.stat.major b{color:var(--major)}.stat.minor b{color:var(--minor)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f2f4f7;padding:1px 5px;border-radius:4px}
+pre{background:#1d2430;color:#e6edf3;padding:12px 14px;border-radius:8px;overflow:auto;font-size:13px;line-height:1.6}
+pre code{background:none;color:inherit;padding:0}
+.badge{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+.badge.blocker{background:#fde2e2;color:var(--blocker)}
+.badge.critical{background:#fde8e8;color:var(--critical)}
+.badge.major{background:#fdf1dc;color:var(--major)}
+.badge.minor{background:#e8f0fe;color:var(--minor)}
+.badge.info{background:#eef0f3;color:var(--info)}
+.issue{border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:14px 0;background:#fff}
+.issue.blocker{border-left:5px solid var(--blocker)}
+.issue.critical{border-left:5px solid var(--critical)}
+.issue.major{border-left:5px solid var(--major)}
+.issue.minor{border-left:5px solid var(--minor)}
+.issue.info{border-left:5px solid var(--info)}
+.issue h4{margin:0 0 8px;font-size:15px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.issue .loc{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--muted)}
+.issue dl{margin:6px 0 0;font-size:14px}
+.issue dt{font-weight:600;margin-top:8px}
+.issue dd{margin:2px 0 0;color:#333b47}
+@media print{.issue{border-color:#ccc;break-inside:avoid}pre{white-space:pre-wrap}}
 </style>
 </head>
 <body>
@@ -97,7 +101,7 @@
     <table>
       <thead><tr><th style="width:26%">问题类别</th><th style="width:12%">数量</th><th>典型问题</th></tr></thead>
       <tbody>
-        {{分类统计}}
+        {{分类统计行}}
       </tbody>
     </table>
   </section>

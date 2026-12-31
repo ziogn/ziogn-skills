@@ -1,0 +1,11 @@
+{
+  "config": [
+    {
+      "key": "循环A",
+      "supportFileType": [
+        "html"
+      ]
+    }
+  ],
+  "storagePath": "./b.json"
+}
