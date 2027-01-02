@@ -2,7 +2,7 @@
     // ============================================================
     // 策略总声明
     // ============================================================
-    // 当前生效的分支模型。取值示例: "gitflow" | "github-flow" | "trunk-based"
+    // 当前生效的分支模型。取值: "gitflow" | "github-flow" | "trunk-based"
     // 写在这里主要起"文档 + 自检"作用：AI 加载配置后应先确认 strategy
     // 与仓库实际分支结构一致，不一致时应按 onMissingConfig / strict 处理。
     "strategy": "gitflow",
@@ -63,8 +63,7 @@
     // 取值: "no-ff" | "ff" | "squash" | "rebase"
     // release / hotfix 用 no-ff 是为了在 main 上保留清晰的合并节点，
     // 方便回溯"哪个版本包含哪些修复"。
-    // 未列出的角色（如 feature）由 AI 按默认策略处理，
-    // 建议在 SKILL.md 里补一句默认值，避免行为不确定。
+    // 未列出的角色（如 feature）默认使用 no-ff。
     "mergeStrategy": {
         "release": "no-ff", // 发布合并保留拓扑，便于按 release 节点回溯
         "hotfix": "no-ff" // 热修合并同理，突出紧急修复的边界
@@ -98,9 +97,8 @@
         // false = 即使操作者自称管理员，AI 也永不提供绕过路径。
         // true  = 允许提出绕过，但必须运行时二次确认权限。
         "adminBypass": false,
-        // 全局禁止 force push。若需对个人分支放开，
-        // 建议新增 allowForcePushOn: ["feature/*", "hotfix/*"]，
-        // 而不是把这里改成 true。
+        // 全局禁止 force push。除非团队明确放开，否则保持 false；
+        // 改成 true 时，执行阶段仍需运行时二次确认。
         "allowForcePush": false,
         // 禁止 git commit --no-verify / push --no-verify 等跳过钩子的操作，
         // 避免 AI 为了"让提交通过"而绕过 commitlint 等本地校验。
