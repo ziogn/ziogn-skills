@@ -62,7 +62,11 @@ function commentLines(text) {
 
 test('工作区缺失时先初始化全局配置，再复制到工作区并支持两个示例赋值且保留注释', () => {
   withEnv((env) => {
-    const first = runSet(env, ['branches.production[0].name=master']);
+    const first = runSet(env, [
+      'branches.production[0].name=master',
+      'prBase.release/*=master',
+      'prBase.hotfix/*=master'
+    ]);
     assert.equal(first.status, 0, first.stderr);
     assert.ok(first.stdout.includes('全局配置已初始化: ' + globalPath(env)), first.stdout);
     assert.ok(first.stdout.includes('全局配置初始化来源: ' + TEMPLATE), first.stdout);
@@ -74,7 +78,10 @@ test('工作区缺失时先初始化全局配置，再复制到工作区并支�
     assert.equal(fs.existsSync(globalPath(env)), true);
     assert.equal(fs.readFileSync(globalPath(env), 'utf8'), TEMPLATE_TEXT);
 
-    const afterFirstExpected = TEMPLATE_TEXT.replace('"name": "main"', '"name": "master"');
+    const afterFirstExpected = TEMPLATE_TEXT
+      .replace('"name": "main"', '"name": "master"')
+      .replace('"release/*": "main"', '"release/*": "master"')
+      .replace('"hotfix/*": "main"', '"hotfix/*": "master"');
     assert.equal(readWorkspace(env), afterFirstExpected);
     assert.deepEqual(commentLines(readWorkspace(env)), commentLines(TEMPLATE_TEXT));
 
@@ -157,12 +164,22 @@ test('--global 只写全局文件：缺失时按内置模板创建，不改已�
       TEMPLATE_TEXT.replace('"strategy": "gitflow"', '"strategy": "github-flow"');
     writeInitialWorkspace(env, customWorkspace);
 
-    let r = runSet(env, ['--global', 'branches.production[0].name=master'], { cwd: env.base });
+    let r = runSet(env, [
+      '--global',
+      'branches.production[0].name=master',
+      'prBase.release/*=master',
+      'prBase.hotfix/*=master'
+    ], { cwd: env.base });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(r.stdout.includes('配置已更新: ' + globalPath(env)));
     assert.ok(r.stdout.includes('初始化来源: ' + TEMPLATE));
+    assert.ok(r.stdout.includes('全局配置已初始化: ' + globalPath(env)), r.stdout);
+    assert.ok(r.stdout.includes('全局配置初始化来源: ' + TEMPLATE), r.stdout);
     assert.equal(readWorkspace(env), customWorkspace);
-    const expectedGlobal = TEMPLATE_TEXT.replace('"name": "main"', '"name": "master"');
+    const expectedGlobal = TEMPLATE_TEXT
+      .replace('"name": "main"', '"name": "master"')
+      .replace('"release/*": "main"', '"release/*": "master"')
+      .replace('"hotfix/*": "main"', '"hotfix/*": "master"');
     const globalAfterFirst = fs.readFileSync(globalPath(env), 'utf8');
     assert.equal(globalAfterFirst, expectedGlobal);
     assert.deepEqual(commentLines(globalAfterFirst), commentLines(TEMPLATE_TEXT));
@@ -203,7 +220,6 @@ test('非法参数、非法路径与越界下标报错且不改文件', () => {
     const before = readWorkspace(env);
     const cases = [
       { args: [], pattern: /用法/ },
-      { args: ['strategy=gitflow', 'policy.allowForcePush=true'], pattern: /需要且只能提供一个/ },
       { args: ['--unknown', 'strategy=gitflow'], pattern: /未知选项/ },
       { args: ['--global', '--global', 'strategy=gitflow'], pattern: /--global 只能出现一次/ },
       { args: ['strategy'], pattern: /必须形如/ },
@@ -344,5 +360,84 @@ test('全局配置创建失败时工作区修改不落盘且不继续', () => {
     assert.match(r.stderr, /写入配置失败/);
     assert.equal(readWorkspace(env), before);
     assert.equal(fs.readFileSync(path.join(env.home, '.z'), 'utf8'), 'blocked by regular file');
+  });
+});
+
+test('已存在的全局配置损坏时校验失败且工作区配置不被改写', () => {
+  withEnv((env) => {
+    writeInitialWorkspace(env);
+    const before = readWorkspace(env);
+    const broken = '// broken {\n';
+    fs.mkdirSync(path.dirname(globalPath(env)), { recursive: true });
+    fs.writeFileSync(globalPath(env), broken);
+
+    const r = runSet(env, ['strategy=github-flow']);
+    assert.notEqual(r.status, 0);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /^z-git set 错误: /);
+    assert.match(r.stderr, /JSONC 解析失败/);
+    assert.equal(readWorkspace(env), before);
+    assert.equal(fs.readFileSync(globalPath(env), 'utf8'), broken);
+  });
+});
+
+test('枚举、跨字段引用、未知字段与 strict/infer 冲突被拒绝且不改文件', () => {
+  withEnv((env) => {
+    writeInitialWorkspace(env);
+    const before = readWorkspace(env);
+    const cases = [
+      { args: ['strategy=unknown'], pattern: /strategy 必须是/ },
+      { args: ['commit.convention=gitmoji'], pattern: /commit\.convention 必须是 "conventional"/ },
+      { args: ['onMissingConfig=infer'], pattern: /strict 为 true 时 onMissingConfig 不能是 "infer"/ },
+      { args: ['backMerge.release[0]=nonexistent'], pattern: /backMerge\.release\[0\] 指向未声明的分支/ },
+      { args: ['prBase.feature/*=nonexistent'], pattern: /prBase\.feature\/\* 指向未声明的分支/ }
+    ];
+    for (const c of cases) {
+      const r = runSet(env, c.args);
+      const label = JSON.stringify(c.args);
+      assert.notEqual(r.status, 0, label);
+      assert.equal(r.stdout, '', label);
+      assert.match(r.stderr, /^z-git set 错误: /, label + ' stderr=' + r.stderr);
+      assert.match(r.stderr, c.pattern, label + ' stderr=' + r.stderr);
+      assert.equal(readWorkspace(env), before, label);
+    }
+
+    const withUnknown = TEMPLATE_TEXT.replace(
+      '    "strategy": "gitflow",',
+      '    "strategy": "gitflow",\n    "extraField": true,'
+    );
+    assert.notEqual(withUnknown, TEMPLATE_TEXT);
+    writeInitialWorkspace(env, withUnknown);
+    const r = runSet(env, ['strategy=github-flow']);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /^z-git set 错误: /);
+    assert.match(r.stderr, /extraField 是未知字段/);
+    assert.equal(readWorkspace(env), withUnknown);
+  });
+});
+
+test('一次传多个赋值时整批校验并原子写入，任意一条失败则整批不写', () => {
+  withEnv((env) => {
+    writeInitialWorkspace(env);
+    const before = readWorkspace(env);
+    let r = runSet(env, [
+      'branches.production[0].name=master',
+      'prBase.release/*=master',
+      'prBase.hotfix/*=master'
+    ]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(
+      readWorkspace(env),
+      before
+        .replace('"name": "main"', '"name": "master"')
+        .replace('"release/*": "main"', '"release/*": "master"')
+        .replace('"hotfix/*": "main"', '"hotfix/*": "master"')
+    );
+
+    const beforeInvalid = readWorkspace(env);
+    r = runSet(env, ['strategy=github-flow', 'policy.allowForcePush=1']);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /^z-git set 错误: /);
+    assert.equal(readWorkspace(env), beforeInvalid);
   });
 });

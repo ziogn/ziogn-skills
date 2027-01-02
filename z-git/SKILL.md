@@ -9,6 +9,8 @@ description: 按仓库 .z/z-git.jsonc 的配置执行 Git 工作流：写 Conven
 
 本技能只约束 AI 执行的 Git 操作，不代替用户做人工决定。所有分支名、合并方式、PR base 都从配置读取，不在命令里写死 main/develop。
 
+本技能目录下的脚本是 ESM（`.mjs`），需要 Node.js 18 及以上，命令统一用 `node` 执行。
+
 ## 1. 初始化
 
 ### 配置位置与优先级
@@ -29,9 +31,9 @@ description: 按仓库 .z/z-git.jsonc 的配置执行 Git 工作流：写 Conven
 node "<本技能目录>/scripts/ensure-global-config.mjs"
 ```
 
-- 脚本只在 `~/.z/z-git.jsonc` 不存在时，从本技能目录的 `templates/z-git.jsonc` 创建（先按 JSONC 解析并整份校验模板，再原子写入）；已存在时保持原样，不覆盖、不合并。
+- 脚本只在 `~/.z/z-git.jsonc` 不存在时，从本技能目录的 `templates/z-git.jsonc` 创建（先按 JSONC 解析并整份校验模板，再原子写入）；已存在时读取并解析校验，合法则保持原样，不覆盖、不合并；不合法时停止并报错。
 - 输出 `全局配置已初始化: <路径>` 与 `全局配置初始化来源: <模板路径>` 时，在回复里告诉用户实际写入路径与来源；输出 `全局配置已存在: <路径>` 时说明已有配置未改动。不得静默初始化。
-- 创建失败（无写权限、路径冲突、模板无效等）时脚本报错 `z-git 初始化错误: ...` 并以非零退出码结束；此时立即停止并说明原因，不继续执行任何 Git 操作，也不退回内存默认值。
+- 创建或校验失败（无写权限、路径冲突、模板无效、已存在配置损坏等）时脚本报错 `z-git 初始化错误: ...` 并以非零退出码结束；此时立即停止并说明原因，不继续执行任何 Git 操作，也不退回内存默认值。
 
 #### 工作区配置
 
@@ -42,26 +44,15 @@ node "<本技能目录>/scripts/ensure-global-config.mjs"
 
 ### 读取与校验
 
-- 全局默认配置和工作区配置使用同一套 JSONC 解析与校验规则处理；全局初始化脚本在创建前会先校验内置模板。
-- `.z/z-git.jsonc` 是 JSONC：允许 `//`、`/* */` 注释和尾逗号。解析时必须做字符串感知的注释剥离，字符串里的 `/*`（例如 `"feature/*"`）不能被当注释删掉；不要用 `eval`。可用下面这种最小做法（Node，把 `path` 换成实际配置文件路径）：
+- 读取配置（全局默认和工作区）统一调用本技能目录下的脚本，不要自己写 JSONC 解析，也不要用 `JSON.parse` 直接解析：
 
-```js
-const fs = require('fs');
-const s = fs.readFileSync(path, 'utf8');
-let out = '', i = 0, str = false, esc = false;
-while (i < s.length) {
-  const c = s[i], n = s[i + 1];
-  if (str) { out += c; if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; i++; }
-  else if (c === '"') { str = true; out += c; i++; }
-  else if (c === '/' && n === '/') { while (i < s.length && s[i] !== '\n') i++; }
-  else if (c === '/' && n === '*') { i += 2; while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++; i += 2; }
-  else { out += c; i++; }
-}
-const config = JSON.parse(out.replace(/,\s*([}\]])/g, '$1'));
+```bash
+node "<本技能目录>/scripts/read-config.mjs" <配置文件路径>
 ```
 
-- 必需键及类型：`strategy`(string)；`branches.production` / `branches.integration`（对象数组，每项有 `name` 和 `prOnly`）；`branches.featurePattern` / `releasePattern` / `hotfixPattern`（string，正则可编译）；`prBase`(object)；`mergeStrategy`(object)；`backMerge`(object)；`deleteSourceBranchAfterMerge`(boolean)；`policy`（`adminBypass` / `allowForcePush` / `allowNoVerify` 布尔）；`worktree`（`requireCleanOnPr` / `requireCleanOnMerge` / `allowUntracked` 布尔）；`commit`（`convention` / `headerMaxLength` / `forbidCoAuthoredBy`）；`strict`(boolean)；`onMissingConfig`（`"ask"` | `"refuse"` | `"infer"`）。
-- 解析失败、缺键、类型不对或正则编译不了：按「异常兜底」处理，`strict` 为 true 时停止并指出具体位置，不要猜字段值。
+- 脚本解析 JSONC：允许 `//`、`/* */` 注释和尾逗号，字符串里的 `/*`、`,}` 不会被误删；解析后按同一套规则校验必需键与类型，成功时输出格式化后的 JSON，失败时以 `z-git 配置读取错误:` 报错并返回非零退出码。报错时按「异常兜底」处理，不要猜字段值。
+- 必需键及类型：`strategy`（`"gitflow"` | `"github-flow"` | `"trunk-based"`）；`branches.production` / `branches.integration`（对象数组，每项有 `name` 和 `prOnly`）；`branches.featurePattern` / `releasePattern` / `hotfixPattern`（string，正则可编译）；`prBase`（object，值必须是 `branches.production` / `integration` 里声明的分支名）；`mergeStrategy`(object，值为 `"no-ff"` | `"ff"` | `"squash"` | `"rebase"`)；`backMerge`(object，数组项必须是已声明的分支名)；`deleteSourceBranchAfterMerge`(boolean)；`policy`（`adminBypass` / `allowForcePush` / `allowNoVerify` 布尔）；`worktree`（`requireCleanOnPr` / `requireCleanOnMerge` / `allowUntracked` 布尔）；`commit`（`convention` 只能是 `"conventional"`、`headerMaxLength` 正整数、`forbidCoAuthoredBy` 布尔）；`strict`(boolean)；`onMissingConfig`（`"ask"` | `"refuse"` | `"infer"`，`strict` 为 true 时不能是 `"infer"`）。未知字段会被拒绝。
+- 解析失败、缺键、类型不对、未知字段、正则编译不了或跨字段规则冲突：按「异常兜底」处理，`strict` 为 true 时停止并指出具体位置，不要猜字段值。
 
 ### 修改配置：`/z-git set`
 
@@ -74,6 +65,7 @@ node "<本技能目录>/scripts/set-config.mjs" [--global] "<path>=<value>"
 - 不要手改 `.z/z-git.jsonc` 或 `~/.z/z-git.jsonc` 来替代该命令；按脚本实际输出回复（目标路径、修改路径、原值、新值、`初始化来源`、`全局配置已初始化` 与 `全局配置初始化来源`、EXIT 码），失败时原样报告 `z-git set 错误:` 并停止，不要猜测路径或值重试。
 - 不带 `--global` 时，先确保全局配置存在，再修改仓库根的 `.z/z-git.jsonc`：仓库根由 `git rev-parse --show-toplevel` 确定，在仓库子目录执行也写到仓库根；不在 Git 仓库中会报错。带 `--global` 只写 `~/.z/z-git.jsonc`（缺失时按内置模板创建并应用本次修改），不读取、创建或改写任何仓库的 `.z/z-git.jsonc`，也不要求当前目录在 Git 仓库里。
 - 全局配置缺失时，工作区模式会在本次修改校验通过、写入目标前由脚本按内置模板创建 `~/.z/z-git.jsonc`；创建失败则停止，不写工作区。目标文件不存在时自动初始化：工作区缺失时以 `~/.z/z-git.jsonc` 为来源复制；`--global` 缺失时从内置模板创建并应用本次修改。目标初始化只在参数、路径和值都通过校验后发生，失败不会留下目标 `.z` 目录或文件。脚本用 `初始化来源: <路径>` 报告目标文件来源，用 `全局配置已初始化: <路径>` 和 `全局配置初始化来源: <路径>` 报告本次创建的全局配置；按「自动初始化」的要求告知用户实际写入路径与来源。工作区文件已存在时只改它，不与全局配置做字段级合并。
+- 一次可传多个 `<path>=<value>`，按顺序应用到同一份配置，全部通过校验后才一次性原子写入；整批中任何一条失败都不改文件。改分支名时要把 `prBase`、`backMerge` 里引用旧名的项放在同一条命令里一起改（例如 `/z-git set branches.production[0].name=master prBase.release/*=master prBase.hotfix/*=master`）。
 - `<path>` 用 `.` 分隔键、`[n]` 取数组下标，例如 `branches.production[0].name`、`branches.production[0].prOnly`；键中的 `/`、`*` 等字符原样写（如 `prBase.feature/*`），不需要转义。只能修改已存在的键或数组元素，不能新增键或追加数组项；下标必须是非负整数且不能越界。顶层键直接写键名，例如 `strategy`。
 - `<value>` 取第一个 `=` 之后的全部文本：`true` / `false` / `null`、数字，以及以 `"`、`{`、`[` 开头的 JSON 值按 JSON 解析（字符串需带双引号；正则等原始字符串直接写，可用 `\w` 这样的反斜杠）；其余按原始字符串处理。当前 schema 没有字段允许 `null`，传 `null` 会校验失败。写入前会整份校验，类型、枚举、正则或必需键不合规都会拒绝且不改文件。
 - 修改只替换目标值对应的文本，保留注释、空白、尾逗号和其余内容；写回使用临时文件加 rename 的原子替换，失败时不写入目标文件。
@@ -90,7 +82,7 @@ node "<本技能目录>/scripts/set-config.mjs" [--global] "<path>=<value>"
 
 - message 必须符合 Conventional Commits：`<type>[(scope)][!]: <subject>`。常用 type：`feat`、`fix`、`docs`、`style`、`refactor`、`perf`、`test`、`build`、`ci`、`chore`、`revert`；破坏性变更在 type 后加 `!` 或在 body 写 `BREAKING CHANGE:`。
 - header（第一行）长度不超过 `commit.headerMaxLength`（含 type、scope、冒号、空格和 subject）。超了先缩短 subject，不许超长；不要靠折断 header 凑长度。
-- `commit.convention` 不是 `"conventional"` 时，按它声明的规范执行；未知取值按异常兜底。
+- `commit.convention` 只接受 `"conventional"`；其它取值会在配置校验时被拒绝，不要写其它规范名。
 - `commit.forbidCoAuthoredBy` 为 true 时，不写 `Co-Authored-By:`、`Co-authored-by:`、`Generated by` 等签名或生成标记行，不要自动追加任何 trailer。
 - `policy.allowNoVerify` 为 false 时，不使用 `git commit --no-verify`、`-n`，也不绕过 commitlint 等钩子；钩子失败就报告输出并停止，修好再提交。
 - 只暂存本次任务相关的文件，不把无关的脏改动或未跟踪文件混进提交；提交前检查暂存区只含本次任务文件，发现其它已暂存内容就停止并报告；不覆盖或 stash 工作区里已有的未提交改动。

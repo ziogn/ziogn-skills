@@ -78,3 +78,27 @@ test('全局配置创建失败时报错退出且不留下文件', () => {
     assert.equal(fs.readFileSync(path.join(env.home, '.z'), 'utf8'), 'blocked by regular file');
   });
 });
+
+test('全局配置已存在但无法解析或校验失败时报错且不改写', () => {
+  withEnv((env) => {
+    fs.mkdirSync(path.dirname(globalPath(env)), { recursive: true });
+    const broken = '// broken {\n';
+    fs.writeFileSync(globalPath(env), broken);
+    let r = runInit(env);
+    assert.notEqual(r.status, 0);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /^z-git 初始化错误: /);
+    assert.match(r.stderr, /JSONC 解析失败/);
+    assert.equal(fs.readFileSync(globalPath(env), 'utf8'), broken);
+
+    const invalid = TEMPLATE_TEXT.replace('"strategy": "gitflow"', '"strategy": "unknown"');
+    fs.writeFileSync(globalPath(env), invalid);
+    r = runInit(env);
+    assert.notEqual(r.status, 0);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /^z-git 初始化错误: /);
+    assert.match(r.stderr, /全局配置校验失败/);
+    assert.match(r.stderr, /strategy/);
+    assert.equal(fs.readFileSync(globalPath(env), 'utf8'), invalid);
+  });
+});

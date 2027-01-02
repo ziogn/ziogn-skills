@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = path.dirname(SCRIPT_PATH);
 const TEMPLATE_PATH = path.resolve(SCRIPT_DIR, '../templates/z-git.jsonc');
-const USAGE = '用法: /z-git set [--global] <path>=<value>';
+const USAGE = '用法: /z-git set [--global] <path>=<value> [<path>=<value> ...]';
 const MERGE_STRATEGIES = ['no-ff', 'ff', 'squash', 'rebase'];
 const ON_MISSING_VALUES = ['ask', 'refuse', 'infer'];
+const STRATEGIES = ['gitflow', 'github-flow', 'trunk-based'];
 
 class SetConfigError extends Error {}
 
@@ -275,19 +276,21 @@ function parseArgs(argv) {
       positional.push(arg);
     }
   }
-  if (positional.length !== 1) {
-    throw new SetConfigError(USAGE + '\n需要且只能提供一个 <path>=<value> 赋值参数');
+  if (positional.length === 0) {
+    throw new SetConfigError(USAGE + '\n至少提供一个 <path>=<value> 赋值参数');
   }
-  const assignment = positional[0];
-  const eq = assignment.indexOf('=');
-  if (eq <= 0) {
-    throw new SetConfigError(USAGE + '\n赋值参数必须形如 <path>=<value>，且路径不能为空');
+  const assignments = [];
+  for (const assignment of positional) {
+    const eq = assignment.indexOf('=');
+    if (eq <= 0) {
+      throw new SetConfigError(USAGE + '\n赋值参数必须形如 <path>=<value>，且路径不能为空');
+    }
+    assignments.push({
+      rawPath: assignment.slice(0, eq),
+      rawValue: assignment.slice(eq + 1)
+    });
   }
-  return {
-    isGlobal,
-    rawPath: assignment.slice(0, eq),
-    rawValue: assignment.slice(eq + 1)
-  };
+  return { isGlobal, assignments };
 }
 
 function resolveTarget(root, segments, rawPath) {
@@ -323,6 +326,11 @@ function validateConfig(config) {
   const isPosInt = (value) => isNum(value) && Number.isInteger(value) && value > 0;
   const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
   const joinPath = (base, key) => (base ? base + '.' + key : key);
+  const rejectUnknownKeys = (obj, base, allowed) => {
+    for (const key of Object.keys(obj)) {
+      if (!allowed.includes(key)) errors.push(joinPath(base, key) + ' 是未知字段');
+    }
+  };
 
   const requireField = (obj, base, key) => {
     const full = joinPath(base, key);
@@ -345,10 +353,16 @@ function validateConfig(config) {
 
   if (!isObj(config)) return ['配置根必须是对象'];
 
-  checkField(config, '', 'strategy', 'string', isString);
+  rejectUnknownKeys(config, '', [
+    'strategy', 'branches', 'prBase', 'mergeStrategy', 'backMerge',
+    'deleteSourceBranchAfterMerge', 'policy', 'worktree', 'commit', 'strict', 'onMissingConfig'
+  ]);
+  checkField(config, '', 'strategy', '"gitflow" | "github-flow" | "trunk-based"', (v) => isString(v) && STRATEGIES.includes(v));
 
+  const declaredBranches = new Set();
   const branches = checkField(config, '', 'branches', '对象', isObj);
   if (branches !== undefined) {
+    rejectUnknownKeys(branches, 'branches', ['production', 'integration', 'featurePattern', 'releasePattern', 'hotfixPattern']);
     for (const role of ['production', 'integration']) {
       const arrPath = 'branches.' + role;
       const field = requireField(branches, 'branches', role);
@@ -363,7 +377,9 @@ function validateConfig(config) {
           errors.push(itemPath + ' 必须是对象');
           return;
         }
-        checkField(item, itemPath, 'name', '非空字符串', (v) => typeof v === 'string' && v.length > 0);
+        rejectUnknownKeys(item, itemPath, ['name', 'prOnly']);
+        const name = checkField(item, itemPath, 'name', '非空字符串', (v) => typeof v === 'string' && v.length > 0);
+        if (name !== undefined) declaredBranches.add(name);
         checkField(item, itemPath, 'prOnly', 'boolean', isBool);
       });
     }
@@ -381,7 +397,10 @@ function validateConfig(config) {
   const prBase = checkField(config, '', 'prBase', '对象', isObj);
   if (prBase !== undefined) {
     for (const key of Object.keys(prBase)) {
-      checkField(prBase, 'prBase', key, 'string', isString);
+      const target = checkField(prBase, 'prBase', key, 'string', isString);
+      if (target !== undefined && branches !== undefined && !declaredBranches.has(target)) {
+        errors.push('prBase.' + key + ' 指向未声明的分支 "' + target + '"');
+      }
     }
   }
 
@@ -403,7 +422,13 @@ function validateConfig(config) {
         continue;
       }
       value.forEach((item, index) => {
-        if (typeof item !== 'string') errors.push(name + '[' + index + '] 必须是 string');
+        if (typeof item !== 'string') {
+          errors.push(name + '[' + index + '] 必须是 string');
+          return;
+        }
+        if (branches !== undefined && !declaredBranches.has(item)) {
+          errors.push(name + '[' + index + '] 指向未声明的分支 "' + item + '"');
+        }
       });
     }
   }
@@ -412,6 +437,7 @@ function validateConfig(config) {
 
   const policy = checkField(config, '', 'policy', '对象', isObj);
   if (policy !== undefined) {
+    rejectUnknownKeys(policy, 'policy', ['adminBypass', 'allowForcePush', 'allowNoVerify']);
     for (const key of ['adminBypass', 'allowForcePush', 'allowNoVerify']) {
       checkField(policy, 'policy', key, 'boolean', isBool);
     }
@@ -419,6 +445,7 @@ function validateConfig(config) {
 
   const worktree = checkField(config, '', 'worktree', '对象', isObj);
   if (worktree !== undefined) {
+    rejectUnknownKeys(worktree, 'worktree', ['requireCleanOnPr', 'requireCleanOnMerge', 'allowUntracked']);
     for (const key of ['requireCleanOnPr', 'requireCleanOnMerge', 'allowUntracked']) {
       checkField(worktree, 'worktree', key, 'boolean', isBool);
     }
@@ -426,21 +453,25 @@ function validateConfig(config) {
 
   const commit = checkField(config, '', 'commit', '对象', isObj);
   if (commit !== undefined) {
-    checkField(commit, 'commit', 'convention', 'string', isString);
+    rejectUnknownKeys(commit, 'commit', ['convention', 'headerMaxLength', 'forbidCoAuthoredBy']);
+    checkField(commit, 'commit', 'convention', '"conventional"', (v) => v === 'conventional');
     checkField(commit, 'commit', 'headerMaxLength', '正整数', isPosInt);
     checkField(commit, 'commit', 'forbidCoAuthoredBy', 'boolean', isBool);
   }
 
-  checkField(config, '', 'strict', 'boolean', isBool);
+  const strict = checkField(config, '', 'strict', 'boolean', isBool);
 
   const allowedMissing = ON_MISSING_VALUES.map((v) => '"' + v + '"').join(' | ');
-  checkField(
+  const missing = checkField(
     config,
     '',
     'onMissingConfig',
     allowedMissing,
     (v) => isString(v) && ON_MISSING_VALUES.includes(v)
   );
+  if (strict === true && missing === 'infer') {
+    errors.push('strict 为 true 时 onMissingConfig 不能是 "infer"');
+  }
 
   return errors;
 }
@@ -488,9 +519,25 @@ function writeAtomic(targetPath, content) {
     let mode = null;
     if (fs.existsSync(targetPath)) mode = fs.statSync(targetPath).mode & 0o777;
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: mode === null ? 0o644 : mode });
+    const fd = fs.openSync(tmpPath, 'wx', mode === null ? 0o644 : mode);
+    try {
+      fs.writeFileSync(fd, content, { encoding: 'utf8' });
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     if (mode !== null) fs.chmodSync(tmpPath, mode);
     fs.renameSync(tmpPath, targetPath);
+    try {
+      const dirFd = fs.openSync(dir, 'r');
+      try {
+        fs.fsyncSync(dirFd);
+      } finally {
+        fs.closeSync(dirFd);
+      }
+    } catch (syncError) {
+      // 目录 fsync 在部分平台不可用，忽略
+    }
   } catch (error) {
     try {
       fs.rmSync(tmpPath, { force: true });
@@ -517,6 +564,12 @@ function ensureGlobalConfig() {
   const globalConfigPath = getGlobalConfigPath();
   if (fs.existsSync(globalConfigPath)) {
     assertRegularFile(globalConfigPath, '全局配置文件');
+    const existingText = readTextFile(globalConfigPath, '全局配置');
+    const existingRoot = new JsoncParser(existingText).parse();
+    const existingProblems = validateConfig(existingRoot.value);
+    if (existingProblems.length > 0) {
+      throw new SetConfigError('全局配置校验失败：\n- ' + existingProblems.join('\n- '));
+    }
     return { path: globalConfigPath, created: false, source: null };
   }
 
@@ -533,9 +586,12 @@ function ensureGlobalConfig() {
 }
 
 function run(argv) {
-  const { isGlobal, rawPath, rawValue } = parseArgs(argv);
-  const segments = parsePath(rawPath);
-  const newValue = parseAssignmentValue(rawValue);
+  const { isGlobal, assignments } = parseArgs(argv);
+  const parsed = assignments.map((item) => ({
+    rawPath: item.rawPath,
+    segments: parsePath(item.rawPath),
+    newValue: parseAssignmentValue(item.rawValue)
+  }));
 
   const globalConfigPath = getGlobalConfigPath();
   const targetPath = isGlobal ? globalConfigPath : path.join(getRepoRoot(), '.z', 'z-git.jsonc');
@@ -552,12 +608,16 @@ function run(argv) {
     initSource = sourcePath;
   }
 
-  const root = new JsoncParser(sourceText).parse();
-  const targetNode = resolveTarget(root, segments, rawPath);
-  const oldValue = targetNode.value;
-  const newText = JSON.stringify(newValue);
-  if (newText === undefined) throw new SetConfigError('无法序列化新值');
-  const nextText = sourceText.slice(0, targetNode.start) + newText + sourceText.slice(targetNode.end);
+  let nextText = sourceText;
+  const modifications = [];
+  for (const item of parsed) {
+    const root = new JsoncParser(nextText).parse();
+    const targetNode = resolveTarget(root, item.segments, item.rawPath);
+    const newText = JSON.stringify(item.newValue);
+    if (newText === undefined) throw new SetConfigError('无法序列化新值');
+    modifications.push({ rawPath: item.rawPath, oldValue: targetNode.value, newValue: item.newValue });
+    nextText = nextText.slice(0, targetNode.start) + newText + nextText.slice(targetNode.end);
+  }
   const nextRoot = new JsoncParser(nextText).parse();
   const problems = validateConfig(nextRoot.value);
   if (problems.length > 0) {
@@ -565,12 +625,12 @@ function run(argv) {
   }
 
   let globalInit = null;
-  if (!isGlobal) {
+  if (!isGlobal || initSource === TEMPLATE_PATH) {
     globalInit = ensureGlobalConfig();
-    if (globalInit.created && initSource === TEMPLATE_PATH) initSource = globalInit.path;
+    if (globalInit.created && !isGlobal && initSource === TEMPLATE_PATH) initSource = globalInit.path;
   }
   writeAtomic(targetPath, nextText);
-  return { targetPath, initSource, rawPath, oldValue, newValue, globalInit };
+  return { targetPath, initSource, modifications, globalInit };
 }
 
 function formatResult(result) {
@@ -581,9 +641,11 @@ function formatResult(result) {
   }
   lines.push('配置已更新: ' + result.targetPath);
   if (result.initSource !== null) lines.push('初始化来源: ' + result.initSource);
-  lines.push('修改路径: ' + result.rawPath);
-  lines.push('原值: ' + JSON.stringify(result.oldValue));
-  lines.push('新值: ' + JSON.stringify(result.newValue));
+  for (const modification of result.modifications) {
+    lines.push('修改路径: ' + modification.rawPath);
+    lines.push('原值: ' + JSON.stringify(modification.oldValue));
+    lines.push('新值: ' + JSON.stringify(modification.newValue));
+  }
   return lines.join('\n');
 }
 
@@ -604,4 +666,8 @@ if (isMain) {
   }
 }
 
-export { SetConfigError, ensureGlobalConfig };
+function parseJsonc(text) {
+  return new JsoncParser(text).parse().value;
+}
+
+export { SetConfigError, ensureGlobalConfig, parseJsonc, validateConfig };
