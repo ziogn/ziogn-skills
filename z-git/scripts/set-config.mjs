@@ -5,7 +5,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const SCRIPT_DIR = path.dirname(SCRIPT_PATH);
 const TEMPLATE_PATH = path.resolve(SCRIPT_DIR, '../templates/z-git.jsonc');
 const USAGE = '用法: /z-git set [--global] <path>=<value>';
 const MERGE_STRATEGIES = ['no-ff', 'ff', 'squash', 'rebase'];
@@ -507,13 +508,36 @@ function writeAtomic(targetPath, content) {
   }
 }
 
+function getGlobalConfigPath() {
+  const home = process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : os.homedir();
+  return path.join(home, '.z', 'z-git.jsonc');
+}
+
+function ensureGlobalConfig() {
+  const globalConfigPath = getGlobalConfigPath();
+  if (fs.existsSync(globalConfigPath)) {
+    assertRegularFile(globalConfigPath, '全局配置文件');
+    return { path: globalConfigPath, created: false, source: null };
+  }
+
+  assertRegularFile(TEMPLATE_PATH, '内置模板');
+  const templateText = readTextFile(TEMPLATE_PATH, '内置模板');
+  const root = new JsoncParser(templateText).parse();
+  const problems = validateConfig(root.value);
+  if (problems.length > 0) {
+    throw new SetConfigError('内置模板校验失败：\n- ' + problems.join('\n- '));
+  }
+
+  writeAtomic(globalConfigPath, templateText);
+  return { path: globalConfigPath, created: true, source: TEMPLATE_PATH };
+}
+
 function run(argv) {
   const { isGlobal, rawPath, rawValue } = parseArgs(argv);
   const segments = parsePath(rawPath);
   const newValue = parseAssignmentValue(rawValue);
 
-  const home = process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : os.homedir();
-  const globalConfigPath = path.join(home, '.z', 'z-git.jsonc');
+  const globalConfigPath = getGlobalConfigPath();
   const targetPath = isGlobal ? globalConfigPath : path.join(getRepoRoot(), '.z', 'z-git.jsonc');
 
   let sourceText;
@@ -540,12 +564,22 @@ function run(argv) {
     throw new SetConfigError('配置校验失败：\n- ' + problems.join('\n- '));
   }
 
+  let globalInit = null;
+  if (!isGlobal) {
+    globalInit = ensureGlobalConfig();
+    if (globalInit.created && initSource === TEMPLATE_PATH) initSource = globalInit.path;
+  }
   writeAtomic(targetPath, nextText);
-  return { targetPath, initSource, rawPath, oldValue, newValue };
+  return { targetPath, initSource, rawPath, oldValue, newValue, globalInit };
 }
 
 function formatResult(result) {
-  const lines = ['配置已更新: ' + result.targetPath];
+  const lines = [];
+  if (result.globalInit && result.globalInit.created) {
+    lines.push('全局配置已初始化: ' + result.globalInit.path);
+    lines.push('全局配置初始化来源: ' + result.globalInit.source);
+  }
+  lines.push('配置已更新: ' + result.targetPath);
   if (result.initSource !== null) lines.push('初始化来源: ' + result.initSource);
   lines.push('修改路径: ' + result.rawPath);
   lines.push('原值: ' + JSON.stringify(result.oldValue));
@@ -553,14 +587,21 @@ function formatResult(result) {
   return lines.join('\n');
 }
 
-try {
-  const result = run(process.argv.slice(2));
-  process.stdout.write(formatResult(result) + '\n');
-} catch (error) {
-  const message =
-    error instanceof SetConfigError
-      ? error.message
-      : '内部错误：' + (error && error.message ? error.message : String(error));
-  process.stderr.write('z-git set 错误: ' + message + '\n');
-  process.exitCode = 1;
+const isMain =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === SCRIPT_PATH;
+
+if (isMain) {
+  try {
+    const result = run(process.argv.slice(2));
+    process.stdout.write(formatResult(result) + '\n');
+  } catch (error) {
+    const message =
+      error instanceof SetConfigError
+        ? error.message
+        : '内部错误：' + (error && error.message ? error.message : String(error));
+    process.stderr.write('z-git set 错误: ' + message + '\n');
+    process.exitCode = 1;
+  }
 }
+
+export { SetConfigError, ensureGlobalConfig };

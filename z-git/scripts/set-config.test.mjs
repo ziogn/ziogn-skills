@@ -60,16 +60,19 @@ function commentLines(text) {
   return text.split('\n').filter((line) => line.trim().startsWith('//'));
 }
 
-test('工作区缺失时按内置模板初始化，并支持两个示例赋值且保留注释', () => {
+test('工作区缺失时先初始化全局配置，再复制到工作区并支持两个示例赋值且保留注释', () => {
   withEnv((env) => {
     const first = runSet(env, ['branches.production[0].name=master']);
     assert.equal(first.status, 0, first.stderr);
+    assert.ok(first.stdout.includes('全局配置已初始化: ' + globalPath(env)), first.stdout);
+    assert.ok(first.stdout.includes('全局配置初始化来源: ' + TEMPLATE), first.stdout);
     assert.ok(first.stdout.includes('配置已更新: ' + workspacePath(env)));
-    assert.ok(first.stdout.includes('初始化来源: ' + TEMPLATE));
+    assert.ok(first.stdout.includes('初始化来源: ' + globalPath(env)), first.stdout);
     assert.ok(first.stdout.includes('修改路径: branches.production[0].name'));
     assert.ok(first.stdout.includes('原值: "main"'));
     assert.ok(first.stdout.includes('新值: "master"'));
-    assert.equal(fs.existsSync(globalPath(env)), false);
+    assert.equal(fs.existsSync(globalPath(env)), true);
+    assert.equal(fs.readFileSync(globalPath(env), 'utf8'), TEMPLATE_TEXT);
 
     const afterFirstExpected = TEMPLATE_TEXT.replace('"name": "main"', '"name": "master"');
     assert.equal(readWorkspace(env), afterFirstExpected);
@@ -84,6 +87,7 @@ test('工作区缺失时按内置模板初始化，并支持两个示例赋值�
     assert.notEqual(afterSecondExpected, afterFirstExpected);
     assert.equal(readWorkspace(env), afterSecondExpected);
     assert.deepEqual(commentLines(readWorkspace(env)), commentLines(TEMPLATE_TEXT));
+    assert.equal(fs.readFileSync(globalPath(env), 'utf8'), TEMPLATE_TEXT);
   });
 });
 
@@ -324,5 +328,21 @@ test('支持含块注释与尾逗号的 JSONC 配置并保持原样', () => {
     assert.equal(readWorkspace(env), expected);
     assert.ok(readWorkspace(env).includes('/* 块注释 */'));
     assert.ok(readWorkspace(env).includes('"onMissingConfig": "ask",'));
+  });
+});
+
+test('全局配置创建失败时工作区修改不落盘且不继续', () => {
+  withEnv((env) => {
+    writeInitialWorkspace(env);
+    const before = readWorkspace(env);
+    fs.writeFileSync(path.join(env.home, '.z'), 'blocked by regular file');
+
+    const r = runSet(env, ['strategy=github-flow']);
+    assert.notEqual(r.status, 0);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /^z-git set 错误: /);
+    assert.match(r.stderr, /写入配置失败/);
+    assert.equal(readWorkspace(env), before);
+    assert.equal(fs.readFileSync(path.join(env.home, '.z'), 'utf8'), 'blocked by regular file');
   });
 });
